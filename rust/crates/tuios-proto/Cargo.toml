@@ -9,3 +9,5 @@ license.workspace = true
 serde.workspace = true
 postcard.workspace = true
 unicode-width.workspace = true
+sha2.workspace = true
+hmac.workspace = true

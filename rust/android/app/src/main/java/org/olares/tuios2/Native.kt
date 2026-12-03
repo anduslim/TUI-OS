@@ -25,8 +25,35 @@ object Native {
     const val DELETE = 14
     const val F_BASE = 100
 
-    /** (Re)connect to tuiosd with these settings. */
-    @JvmStatic external fun start(url: String, token: String, fontPx: Float)
+    // Event kinds for onEvent (crates/tuios-android/src/jni_api.rs, mod kind).
+    const val EV_NEED_SIGNATURE = 1
+    const val EV_PAIRED = 2
+    const val EV_CLIPBOARD = 3
+    const val EV_FATAL = 4
+    const val EV_CONNECTED = 5
+    const val EV_LOCKED = 6
+
+    /** Receives events from the network thread (not the UI thread). */
+    @Volatile var listener: ((kind: Int, text: String, data: ByteArray) -> Unit)? = null
+
+    /** Called by Rust. */
+    @JvmStatic fun onEvent(kind: Int, text: String, data: ByteArray) {
+        listener?.invoke(kind, text, data)
+    }
+
+    /**
+     * (Re)connect to tuiosd. [certHex] is the pinned server certificate
+     * (empty while pairing with a typed code), [pairCode] is empty once
+     * paired. With [locked], nothing connects until [unlock].
+     */
+    @JvmStatic external fun start(
+        url: String, certHex: String, publicKey: ByteArray, pairCode: String, fontPx: Float, locked: Boolean,
+    )
+    @JvmStatic external fun lock()
+    @JvmStatic external fun unlock()
+    /** Answer to EV_NEED_SIGNATURE; null if the fingerprint prompt was cancelled. */
+    @JvmStatic external fun signature(sig: ByteArray?)
+    @JvmStatic external fun copyScreen()
     @JvmStatic external fun surfaceChanged(surface: Surface, width: Int, height: Int)
     @JvmStatic external fun surfaceDestroyed()
     /** Full clean repaint (after waking from sleep). */

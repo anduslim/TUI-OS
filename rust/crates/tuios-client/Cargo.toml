@@ -8,7 +8,8 @@ license.workspace = true
 [dependencies]
 tuios-proto.workspace = true
 tokio = { workspace = true, features = ["rt"] }
-tokio-tungstenite.workspace = true
+tokio-tungstenite = { workspace = true, features = ["rustls-tls-webpki-roots"] }
+rustls.workspace = true
 futures-util.workspace = true
 anyhow.workspace = true
 log.workspace = true
