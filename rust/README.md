@@ -1,24 +1,31 @@
 # TUI OS v2 (Rust)
 
-Phase 1 spike of the v2 rearchitecture: the Olares One does the work, the Boox only draws.
+The v2 rearchitecture: the Olares One does the work, the Boox only draws.
 
 ```
 Boox app (Kotlin shell + Rust core)            Olares One
-  keys, taps, swipes  ───────────────▶  tuiosd ── PTY ── tmux / shell / claude
-  cell-grid frames    ◀───────────────    alacritty_terminal emulates the PTY,
-        WebSocket (postcard), port 7420   sends only the rows that changed
+  keys, taps, swipes  ───────────────▶  tuiosd ── PTYs ── Shell / Agent / K9s tabs
+  cell-grid frames    ◀───────────────    alacritty_terminal emulates each tab,
+   TLS WebSocket (postcard), port 7420     sends only the rows that changed
 ```
 
 | Crate | What it is |
 |-------|------------|
-| `crates/tuios-proto` | Messages and the cell grid + row diff shared by both sides |
-| `crates/tuiosd` | Server: runs one shared session in a PTY, streams frames, encodes keys for the program's terminal modes |
-| `crates/tuios-client` | Client core: reconnecting connection, grid model, software renderer (JetBrains Mono, six-colour E-ink palette) |
+| `crates/tuios-proto` | Messages, the cell grid + row diff, and the login/pairing helpers shared by both sides |
+| `crates/tuiosd` | Server: tabs (one PTY each), the tab bar, TLS, device pairing, key encoding for each program's terminal modes |
+| `crates/tuios-client` | Client core: pinned-TLS connection with login and reconnect, grid model, software renderer (JetBrains Mono, six-colour E-ink palette) |
 | `crates/tuios-desktop` | `tuios`, the laptop client (winit + softbuffer) |
 | `crates/tuios-android` | JNI core of the Boox app; draws into the SurfaceView's buffer and posts only the dirty rectangle |
-| `android/` | Gradle project: `MainActivity` (keys, settings), `TermView` (surface, touch) |
+| `android/` | Gradle project: `MainActivity` (keys, pairing, lock), `DeviceKey` (Keystore key + fingerprint), `TermView` (surface, touch) |
 
-Phase 1 scope: one shared session (default `tmux new -A -s main`), shared-token auth, no tabs or panels yet. The fingerprint pairing, tabs and side panels come in phase 2 and 3 (plan doc in the project).
+## How login works
+
+* **Pairing, once per device.** `tuiosd pair` on the Olares prints an 8-digit code and a link. The device makes an EC P-256 key (on the Boox inside the Android Keystore, released only by a fingerprint touch; on the laptop a 0600 file) and sends its public half with proof of the code. The link also carries the server certificate's SHA-256, which the device pins.
+* **Every open or wake.** The server sends a random challenge; the Boox asks for your fingerprint, the Keystore signs the challenge (bound to the pinned certificate), and tuiosd checks it against the paired key. No password or token is ever typed.
+* **Screen off** disconnects and forgets the session. While the screen stays on, a short-lived token lets the app reconnect after a Wi-Fi drop without asking again.
+* **Lost device:** `tuiosd devices revoke boox`. It is disconnected within 5 seconds.
+
+If the Boox's fingerprint sensor isn't Class 3, the prompt (fingerprint or screen-lock PIN) gates the key instead; Settings shows which mode the key uses.
 
 ## Set up the server on the Olares One
 
@@ -26,52 +33,57 @@ Phase 1 scope: one shared session (default `tmux new -A -s main`), shared-token 
 # 1. Binary (from the GitHub Release or the "tuiosd" CI artifact)
 sudo install -m 755 tuiosd-x86_64-linux /usr/local/bin/tuiosd
 
-# 2. Config
+# 2. Config (tabs, address). Edit the Agent tab's command if yours differs.
 mkdir -p ~/.config/tuiosd
 tuiosd --print-config > ~/.config/tuiosd/config.toml
-sed -i "s/change-me-to-a-long-random-string/$(openssl rand -hex 24)/" ~/.config/tuiosd/config.toml
-grep token ~/.config/tuiosd/config.toml   # you need this on the Boox
 
 # 3. Service (runs as user olares, restarts on failure and at boot)
 sudo cp tuiosd.service /etc/systemd/system/      # rust/deploy/tuiosd.service
 sudo systemctl daemon-reload && sudo systemctl enable --now tuiosd
 journalctl -u tuiosd -f
+
+# 4. Pair each device (prints a code and an adb command, waits until it pairs)
+tuiosd pair
+tuiosd devices
 ```
 
-Then allow **TCP 7420** in Olares Settings > VPN, the same way as port 9090 for the Prometheus proxy, so the Boox can reach `100.64.0.1:7420` over the VPN.
+Allow **TCP 7420** in Olares Settings > VPN, the same way as port 9090 for the Prometheus proxy, so devices reach `100.64.0.1:7420` over the VPN.
+
+The state lives next to the config: `tls-cert.der`/`tls-key.der` (made on first run; replacing them means pairing every device again), `devices.toml`, and `pairing.toml` while a pairing is open.
 
 ## Install the Boox app
 
 ```bash
 adb install -r tuios2-<version>-arm64-v8a.apk
-# Settings over adb, so you don't type the token:
-adb shell am start -n org.olares.tuios2/.MainActivity \
-    --es url ws://100.64.0.1:7420 --es token <token>
 ```
 
-It installs beside v1 (`org.olares.tuios2`), signed with the same release key. Use Fast refresh mode for it in the Boox app settings, as for v1.
+Then run `tuiosd pair` on the Olares and paste the `adb shell "am start ..."` line it prints, or open the app and type the code. It installs beside v1 (`org.olares.tuios2`), signed with the same release key. Use Fast refresh mode for it in the Boox app settings, as for v1.
 
 | Input | Does |
 |-------|------|
-| Keyboard cover | Everything goes to the session; Ctrl+B etc. reach tmux. BACK is Escape |
+| Keyboard cover | Everything goes to the current tab; Ctrl+B etc. reach tmux. BACK is Escape |
+| Ctrl+1 … Ctrl+9, or tap a label on the top row | Switch tabs. A `!` on a label means that tab rang its bell (Claude Code waiting) |
+| Ctrl+Shift+C | Copy the screen to the Android clipboard (tmux copy mode copies too) |
 | Ctrl+V, Shift+Insert, long press | Paste the Android clipboard |
-| Ctrl+Alt+S | Settings (server, token, font size) |
-| Tap | Click (tmux/k9s with mouse mode) |
+| Ctrl+Alt+S | Settings (font size, pair again) |
+| Tap | Click (tmux/k9s with mouse mode); unlock when locked |
 | Vertical swipe | Scroll back through output (mouse wheel inside tmux) |
 | Two-finger tap | Show or hide the on-screen keyboard |
 
 ## Laptop client
 
 ```bash
-cargo run --release -p tuios-desktop -- --url ws://100.64.0.1:7420   # TUIOS_TOKEN=<token> in the env
+cargo install --path crates/tuios-desktop     # or cargo run --release -p tuios-desktop --
+tuios pair 'tuios2://pair?...'                # the link tuiosd pair prints
+tuios                                         # --eink previews the Boox palette, --font-size 20
 ```
 
-`--eink` previews the Boox palette, `--font-size 20` changes the size. It shares the session with the Boox.
+It shares the tabs with the Boox (each device picks its own current tab). Ctrl+Shift+C copies the screen, Ctrl+Shift+V pastes.
 
 ## Develop
 
 ```bash
-cargo test --workspace      # includes an end-to-end test: real PTY + server + client over a WebSocket
+cargo test --workspace      # includes end-to-end tests: real PTYs + TLS server + client, pairing, tabs, revoke
 cargo fmt --all && cargo clippy --workspace --all-targets -- -D warnings
 ```
 

@@ -1,4 +1,5 @@
-//! One terminal session: a program in a PTY, emulated by `alacritty_terminal`.
+//! One terminal session (one tab): a program in a PTY, emulated by
+//! `alacritty_terminal`.
 //!
 //! Every connected client shares the session (the laptop and the Boox see the
 //! same tabs). Output is gathered for `coalesce_ms`, turned into a [`Screen`],
@@ -6,8 +7,10 @@
 //! sent, so a slow client simply skips intermediate states.
 
 use std::io::{Read, Write};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::{Dimensions, Scroll};
@@ -23,14 +26,40 @@ use tokio::sync::{broadcast, watch, Notify};
 use tuios_proto::grid::WIDE_SPACER;
 use tuios_proto::{Cell, Color, Key, Screen, Style};
 
-use crate::config::Config;
+use crate::config::{Config, TabConfig};
 use crate::input;
+
+/// What to run in a session and how.
+#[derive(Debug, Clone)]
+pub struct SessionSpec {
+    pub name: String,
+    pub command: Vec<String>,
+    pub cwd: Option<PathBuf>,
+    pub term: String,
+    pub coalesce_ms: u64,
+    pub scrollback: usize,
+}
+
+impl SessionSpec {
+    pub fn from_tab(cfg: &Config, tab: &TabConfig) -> SessionSpec {
+        SessionSpec {
+            name: tab.name.clone(),
+            command: tab.command.clone(),
+            cwd: tab.cwd.clone(),
+            term: cfg.term.clone(),
+            coalesce_ms: cfg.coalesce_ms,
+            scrollback: cfg.scrollback,
+        }
+    }
+}
 
 /// Side events clients care about besides screen contents.
 #[derive(Debug, Clone)]
 pub enum SessionEvent {
     Bell,
     Exited(String),
+    /// A program copied text with OSC 52 (tmux copy mode does this).
+    Clipboard(String),
 }
 
 /// Receives terminal events. Replies the terminal must send to the program
@@ -39,6 +68,7 @@ pub enum SessionEvent {
 struct Listener {
     pty_out: Arc<Mutex<Option<Box<dyn Write + Send>>>>,
     events: broadcast::Sender<SessionEvent>,
+    bells: Arc<AtomicU64>,
 }
 
 impl EventListener for Listener {
@@ -51,7 +81,11 @@ impl EventListener for Listener {
                 }
             }
             Event::Bell => {
+                self.bells.fetch_add(1, Ordering::Relaxed);
                 let _ = self.events.send(SessionEvent::Bell);
+            }
+            Event::ClipboardStore(_, text) => {
+                let _ = self.events.send(SessionEvent::Clipboard(text));
             }
             _ => {}
         }
@@ -59,7 +93,7 @@ impl EventListener for Listener {
 }
 
 pub struct Session {
-    cfg: Config,
+    cfg: SessionSpec,
     term: Mutex<Term<Listener>>,
     listener: Listener,
     master: Mutex<Option<Box<dyn MasterPty + Send>>>,
@@ -71,11 +105,12 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn start(cfg: Config, cols: u16, rows: u16) -> Result<Arc<Session>> {
+    pub fn start(cfg: SessionSpec, cols: u16, rows: u16) -> Result<Arc<Session>> {
         let (events, _) = broadcast::channel(64);
         let listener = Listener {
             pty_out: Arc::new(Mutex::new(None)),
             events,
+            bells: Arc::new(AtomicU64::new(0)),
         };
         let term_cfg = TermConfig {
             scrolling_history: cfg.scrollback,
@@ -100,7 +135,7 @@ impl Session {
 
         let s = session.clone();
         std::thread::Builder::new()
-            .name("pty".into())
+            .name(format!("pty-{}", session.cfg.name))
             .spawn(move || s.run_pty_loop())?;
         let s = session.clone();
         tokio::spawn(async move { s.publish_loop().await });
@@ -116,9 +151,38 @@ impl Session {
         (self.screen_tx.subscribe(), self.listener.events.subscribe())
     }
 
-    /// Runs the program, restarting it when it exits.
+    pub fn name(&self) -> &str {
+        &self.cfg.name
+    }
+
+    /// Bells rung so far; the tab bar marks background tabs that rang.
+    pub fn bells(&self) -> u64 {
+        self.listener.bells.load(Ordering::Relaxed)
+    }
+
+    pub fn size(&self) -> (u16, u16) {
+        *self.size.lock().unwrap()
+    }
+
+    /// The visible text, for "copy screen".
+    pub fn screen_text(&self) -> String {
+        let screen = self.screen_tx.borrow().clone();
+        let mut lines: Vec<String> = (0..screen.rows)
+            .map(|r| screen.row_text(r).trim_end().to_string())
+            .collect();
+        while lines.last().is_some_and(|l| l.is_empty()) {
+            lines.pop();
+        }
+        lines.join("\n")
+    }
+
+    /// Runs the program, restarting it when it exits. A program that keeps
+    /// failing straight away (kubectl with the cluster down) is retried less
+    /// and less often, up to every 30 seconds.
     fn run_pty_loop(self: Arc<Self>) {
+        let mut delay = Duration::from_secs(1);
         loop {
+            let started = Instant::now();
             match self.run_once() {
                 Ok(status) => {
                     log::info!("session program exited: {status}");
@@ -132,7 +196,11 @@ impl Session {
                         .send(SessionEvent::Exited(format!("{e:#}")));
                 }
             }
-            std::thread::sleep(Duration::from_secs(1));
+            if started.elapsed() > Duration::from_secs(30) {
+                delay = Duration::from_secs(1);
+            }
+            std::thread::sleep(delay);
+            delay = (delay * 2).min(Duration::from_secs(30));
             // Fresh terminal state for the new program.
             let (cols, rows) = *self.size.lock().unwrap();
             let term_cfg = TermConfig {

@@ -15,12 +15,17 @@ import kotlin.math.abs
 /**
  * The whole screen. Rust draws into this SurfaceView's buffer directly; this
  * class only forwards surface changes and touch gestures:
- *  - tap: click at that cell (tmux / k9s with mouse mode)
+ *  - tap: click at that cell (tmux / k9s with mouse mode), switch tabs on
+ *    the top row, or unlock when locked
  *  - vertical swipe: scroll back through output
  *  - long press: paste the clipboard
  *  - two-finger tap: show or hide the on-screen keyboard
  */
-class TermView(context: Context, private val onPaste: () -> Unit) :
+class TermView(
+    context: Context,
+    private val onTap: (Float, Float) -> Unit,
+    private val onPaste: () -> Unit,
+) :
     SurfaceView(context), SurfaceHolder.Callback {
 
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
@@ -94,7 +99,7 @@ class TermView(context: Context, private val onPaste: () -> Unit) :
                     swiping -> Native.swipeEnd()
                     abs(e.x - downX) > slop -> {}
                     held >= longPressMs -> onPaste()
-                    else -> Native.tap(e.x, e.y)
+                    else -> onTap(e.x, e.y)
                 }
                 swiping = false
             }

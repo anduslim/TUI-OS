@@ -2,9 +2,11 @@ package org.olares.tuios2
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.text.InputType
 import android.util.TypedValue
@@ -15,54 +17,104 @@ import android.view.WindowInsetsController
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 
 /**
  * TUI OS v2 on the Boox: a thin client for tuiosd on the Olares One.
  *
- * Settings (server URL, token, font size) are kept in SharedPreferences. They
- * can be set in the dialog (first launch, or Ctrl+Alt+S) or over adb, which
- * saves typing a long token:
+ * Pairing (once): run `tuiosd pair` on the Olares, then either send the link
+ * it prints over adb, or type the server and code in the Pair dialog:
  *
- *   adb shell am start -n org.olares.tuios2/.MainActivity \
- *       --es url ws://100.64.0.1:7420 --es token <token>
+ *   adb shell am start -a android.intent.action.VIEW -d 'tuios2://pair?url=...&code=...&fp=...'
+ *
+ * After that, opening the app or waking the Boox asks for the fingerprint,
+ * which unlocks the device key that logs in to tuiosd. Turning the screen off
+ * disconnects. Ctrl+Alt+S opens settings (font size, pair again).
  */
 class MainActivity : Activity() {
 
     private lateinit var view: TermView
+    private lateinit var deviceKey: DeviceKey
     private val prefs by lazy { getSharedPreferences("tuios", Context.MODE_PRIVATE) }
+
+    /** True while visible; signatures are only made for a visible app. */
+    private var started = false
+    /** True while not connected for lack of a fingerprint (or refused). */
+    private var locked = true
+
+    private val url get() = prefs.getString("url", DEFAULT_URL) ?: DEFAULT_URL
+    private val cert get() = prefs.getString("cert", "") ?: ""
+    private val paired get() = cert.isNotEmpty()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        view = TermView(this) { pasteClipboard() }
+        deviceKey = DeviceKey(this, prefs)
+        view = TermView(this, onTap = ::onTap, onPaste = ::pasteClipboard)
         setContentView(view)
         view.requestFocus()
-        applyIntent(intent)
-        if (prefs.getString("token", "").isNullOrEmpty()) showSettings() else connect()
+        Native.listener = { kind, text, data -> runOnUiThread { onNativeEvent(kind, text, data) } }
+        val pairing = pairLink(intent)
+        when {
+            pairing != null -> startPairing(pairing.first, pairing.second, pairing.third)
+            paired -> connect(locked = true)
+            else -> showPair(null)
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (applyIntent(intent)) connect()
+        pairLink(intent)?.let { startPairing(it.first, it.second, it.third) }
     }
 
-    /** Saves url/token/font extras from an adb `am start`. Returns true if any. */
-    private fun applyIntent(intent: Intent?): Boolean {
-        val extras = intent?.extras ?: return false
-        var changed = false
-        val edit = prefs.edit()
-        extras.getString("url")?.let { edit.putString("url", it); changed = true }
-        extras.getString("token")?.let { edit.putString("token", it); changed = true }
-        extras.getString("font")?.toFloatOrNull()?.let { edit.putFloat("fontSp", it); changed = true }
-        edit.apply()
-        return changed
+    /**
+     * (url, code, cert hex) from a tuios2://pair link. A link whose code was
+     * already used (Android replays the launch intent from Recents) is ignored.
+     */
+    private fun pairLink(intent: Intent?): Triple<String, String, String>? {
+        val uri: Uri = intent?.data ?: return null
+        if (uri.scheme != "tuios2" || uri.host != "pair") return null
+        val u = uri.getQueryParameter("url") ?: return null
+        val code = uri.getQueryParameter("code")?.filter { it.isDigit() } ?: return null
+        if (code == prefs.getString("usedCode", "")) return null
+        return Triple(u, code, uri.getQueryParameter("fp") ?: "")
     }
 
-    private fun connect() {
-        val url = prefs.getString("url", DEFAULT_URL) ?: DEFAULT_URL
-        val token = prefs.getString("token", "") ?: ""
+    private fun fontPx(): Float {
         val sp = prefs.getFloat("fontSp", DEFAULT_FONT_SP)
-        val px = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, sp, resources.displayMetrics)
-        Native.start(url, token, px)
+        return TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, sp, resources.displayMetrics)
+    }
+
+    private fun connect(locked: Boolean) {
+        this.locked = locked
+        Native.start(url, cert, deviceKey.publicKey(), "", fontPx(), locked)
+    }
+
+    /** Server being paired with; saved once pairing works. */
+    private var pairingUrl: String? = null
+
+    /**
+     * Connects with a pairing code; [certHex] may be empty for a typed code.
+     * The old pairing stays saved until the new one works.
+     */
+    private fun startPairing(serverUrl: String, code: String, certHex: String) {
+        pairingUrl = serverUrl
+        prefs.edit().putString("usedCode", code).apply()
+        locked = false
+        Native.start(serverUrl, certHex, deviceKey.publicKey(), code, fontPx(), false)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        started = true
+        // Opening the app or waking the Boox: ask for the fingerprint.
+        if (paired) Native.unlock()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        started = false
+        // Screen off or app hidden: drop the connection and the resume token.
+        if (paired) Native.lock()
     }
 
     override fun onResume() {
@@ -70,6 +122,41 @@ class MainActivity : Activity() {
         hideSystemBars()
         // One clean repaint after sleep clears E-ink ghosting.
         Native.redrawAll()
+    }
+
+    private fun onNativeEvent(kind: Int, text: String, data: ByteArray) {
+        when (kind) {
+            Native.EV_NEED_SIGNATURE -> {
+                if (!started) {
+                    Native.signature(null); return
+                }
+                deviceKey.sign(data, { sig -> Native.signature(sig) }) {
+                    Native.signature(null)
+                    deviceKey.reset()
+                    prefs.edit().putString("cert", "").apply()
+                    showPair("The device key can no longer be used (fingerprints changed?). Pair again.")
+                }
+            }
+            Native.EV_PAIRED -> {
+                prefs.edit().putString("cert", text).putString("url", pairingUrl ?: url).apply()
+                pairingUrl = null
+                Toast.makeText(this, "Paired with tuiosd", Toast.LENGTH_SHORT).show()
+            }
+            Native.EV_CONNECTED -> locked = false
+            Native.EV_LOCKED -> locked = true
+            Native.EV_FATAL -> locked = true
+            Native.EV_CLIPBOARD -> {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("TUI OS", text))
+                Toast.makeText(this, "Copied", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun onTap(x: Float, y: Float) {
+        if (!paired && locked) showPair(null)
+        else if (locked) Native.unlock()
+        else Native.tap(x, y)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -84,37 +171,63 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun showSettings() {
+    private fun form(): Pair<LinearLayout, (String, String, Int) -> EditText> {
         val pad = (16 * resources.displayMetrics.density).toInt()
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(pad, pad, pad, pad)
         }
-        fun field(label: String, value: String, type: Int): EditText {
-            layout.addView(TextView(this).apply { text = label })
+        val field = { label: String, value: String, type: Int ->
+            layout.addView(TextView(this).apply { this.text = label })
             val e = EditText(this).apply { setText(value); inputType = type; isSingleLine = true }
             layout.addView(e)
-            return e
+            e
         }
-        val url = field("Server (tuiosd)", prefs.getString("url", DEFAULT_URL) ?: DEFAULT_URL, InputType.TYPE_TEXT_VARIATION_URI)
-        val token = field("Token", prefs.getString("token", "") ?: "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
+        return layout to field
+    }
+
+    /** Pair dialog: server address and the code from `tuiosd pair`. */
+    private fun showPair(message: String?) {
+        val (layout, field) = form()
+        layout.addView(TextView(this).apply {
+            text = (message?.let { "$it\n\n" } ?: "") +
+                "On the Olares run: tuiosd pair\nThen enter the code it shows."
+        })
+        val server = field("Server", url, InputType.TYPE_TEXT_VARIATION_URI)
+        val code = field("Pairing code", "", InputType.TYPE_CLASS_NUMBER)
+        AlertDialog.Builder(this)
+            .setTitle("Pair with tuiosd")
+            .setView(layout)
+            .setPositiveButton("Pair") { _, _ ->
+                val c = code.text.toString().filter { it.isDigit() }
+                if (c.isNotEmpty()) startPairing(server.text.toString().trim(), c, "")
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showSettings() {
+        val (layout, field) = form()
         val font = field(
             "Font size (sp)",
             prefs.getFloat("fontSp", DEFAULT_FONT_SP).toString(),
             InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL,
         )
+        layout.addView(TextView(this).apply {
+            text = "Server: $url\nKey: ${deviceKey.mode.ifEmpty { "not made yet" }}" +
+                "\nCertificate: ${cert.take(16).ifEmpty { "not paired" }}"
+        })
         AlertDialog.Builder(this)
             .setTitle("TUI OS v2 settings")
             .setView(layout)
-            .setPositiveButton("Connect") { _, _ ->
+            .setPositiveButton("Save") { _, _ ->
                 prefs.edit()
-                    .putString("url", url.text.toString().trim())
-                    .putString("token", token.text.toString().trim())
                     .putFloat("fontSp", font.text.toString().toFloatOrNull() ?: DEFAULT_FONT_SP)
                     .apply()
-                connect()
+                if (paired) connect(locked = false)
             }
-            .setNegativeButton("Cancel") { _, _ -> if (!prefs.getString("token", "").isNullOrEmpty()) connect() }
+            .setNeutralButton("Pair again") { _, _ -> showPair(null) }
+            .setNegativeButton("Cancel", null)
             .show()
     }
 
@@ -148,6 +261,9 @@ class MainActivity : Activity() {
         }
         if (ctrl && alt && code == KeyEvent.KEYCODE_S) {
             showSettings(); return true
+        }
+        if (ctrl && shift && code == KeyEvent.KEYCODE_C) {
+            Native.copyScreen(); return true
         }
 
         val special = when (code) {
@@ -191,7 +307,7 @@ class MainActivity : Activity() {
     }
 
     companion object {
-        const val DEFAULT_URL = "ws://100.64.0.1:7420"
+        const val DEFAULT_URL = "wss://100.64.0.1:7420"
         const val DEFAULT_FONT_SP = 14f
     }
 }

@@ -1,15 +1,15 @@
 //! JNI functions behind `org.olares.tuios2.Native`.
 
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
-use jni::objects::{JClass, JObject, JString};
-use jni::sys::{jfloat, jint};
-use jni::JNIEnv;
+use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JString, JValue};
+use jni::sys::{jboolean, jfloat, jint, JNI_TRUE};
+use jni::{JNIEnv, JavaVM};
 use ndk::hardware_buffer_format::HardwareBufferFormat;
 use ndk::native_window::NativeWindow;
 use tuios_client::render::{Palette, PixelFormat, Renderer, Target};
 use tuios_client::{Client, ClientConfig, Event, Model};
-use tuios_proto::ClientMsg;
+use tuios_proto::{hex, unhex, ClientMsg};
 
 use crate::keys;
 
@@ -28,6 +28,50 @@ struct State {
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
+static JVM: OnceLock<JavaVM> = OnceLock::new();
+/// `org.olares.tuios2.Native`, for calling `onEvent` from the network thread
+/// (FindClass there would use the wrong class loader).
+static NATIVE_CLASS: OnceLock<GlobalRef> = OnceLock::new();
+
+/// Event kinds for `Native.onEvent(kind, text, data)`; keep in sync with Native.kt.
+mod kind {
+    pub const NEED_SIGNATURE: i32 = 1;
+    pub const PAIRED: i32 = 2;
+    pub const CLIPBOARD: i32 = 3;
+    pub const FATAL: i32 = 4;
+    pub const CONNECTED: i32 = 5;
+    pub const LOCKED: i32 = 6;
+}
+
+/// Calls `Native.onEvent` on the current (network) thread.
+fn notify(kind: i32, text: &str, data: &[u8]) {
+    let (Some(vm), Some(cls)) = (JVM.get(), NATIVE_CLASS.get()) else {
+        return;
+    };
+    let Ok(mut env) = vm.attach_current_thread_permanently() else {
+        return;
+    };
+    let result = (|| -> jni::errors::Result<()> {
+        let jtext = env.new_string(text)?;
+        let jdata = env.byte_array_from_slice(data)?;
+        let class: &JClass = cls.as_obj().into();
+        env.call_static_method(
+            class,
+            "onEvent",
+            "(ILjava/lang/String;[B)V",
+            &[
+                JValue::Int(kind),
+                JValue::Object(&jtext),
+                JValue::Object(&jdata),
+            ],
+        )?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = env.exception_describe();
+        let _ = env.exception_clear();
+    }
+}
 
 fn with_state(f: impl FnOnce(&mut State)) {
     if let Some(st) = STATE.lock().unwrap().as_mut() {
@@ -36,6 +80,16 @@ fn with_state(f: impl FnOnce(&mut State)) {
 }
 
 fn on_event(ev: Event) {
+    // Tell Kotlin first, outside the state lock.
+    match &ev {
+        Event::NeedSignature(payload) => notify(kind::NEED_SIGNATURE, "", payload),
+        Event::Paired { cert } => notify(kind::PAIRED, &hex(cert), &[]),
+        Event::Clipboard(text) => notify(kind::CLIPBOARD, text, &[]),
+        Event::Fatal(msg) => notify(kind::FATAL, msg, &[]),
+        Event::Connected { device, .. } => notify(kind::CONNECTED, device, &[]),
+        Event::Locked => notify(kind::LOCKED, "", &[]),
+        _ => {}
+    }
     with_state(|st| {
         st.model.handle(ev);
         paint(st);
@@ -99,23 +153,44 @@ fn jstr(env: &mut JNIEnv, s: &JString) -> String {
     env.get_string(s).map(Into::into).unwrap_or_default()
 }
 
-/// `start(url, token, fontPx)`: (re)connects with new settings.
+/// `start(url, certHex, publicKey, pairCode, fontPx, locked)`: (re)connects
+/// with new settings. An empty `certHex` means "not pinned yet" (pairing with
+/// a typed code); an empty `pairCode` means "already paired".
 #[no_mangle]
 pub extern "system" fn Java_org_olares_tuios2_Native_start(
     mut env: JNIEnv,
-    _cls: JClass,
+    cls: JClass,
     url: JString,
-    token: JString,
+    cert_hex: JString,
+    public_key: JByteArray,
+    pair_code: JString,
     font_px: jfloat,
+    locked: jboolean,
 ) {
     android_logger::init_once(
         android_logger::Config::default()
             .with_tag("tuios")
             .with_max_level(log::LevelFilter::Info),
     );
+    if JVM.get().is_none() {
+        if let Ok(vm) = env.get_java_vm() {
+            let _ = JVM.set(vm);
+        }
+    }
+    if NATIVE_CLASS.get().is_none() {
+        if let Ok(g) = env.new_global_ref(&cls) {
+            let _ = NATIVE_CLASS.set(g);
+        }
+    }
     let url = jstr(&mut env, &url);
-    let token = jstr(&mut env, &token);
-    log::info!("connecting to {url} (font {font_px}px)");
+    let cert = unhex(&jstr(&mut env, &cert_hex)).and_then(|v| <[u8; 32]>::try_from(v).ok());
+    let public_key = env.convert_byte_array(&public_key).unwrap_or_default();
+    let pair_code = Some(jstr(&mut env, &pair_code)).filter(|c| !c.is_empty());
+    log::info!(
+        "connecting to {url} (font {font_px}px, pinned: {}, pairing: {})",
+        cert.is_some(),
+        pair_code.is_some()
+    );
     let mut guard = STATE.lock().unwrap();
     // Keep the surface across restarts with new settings.
     let (window, width, height) = match guard.take() {
@@ -130,10 +205,14 @@ pub extern "system" fn Java_org_olares_tuios2_Native_start(
     };
     let cfg = ClientConfig {
         url,
-        token,
+        cert,
         device: "boox".into(),
+        public_key,
+        pair_code,
+        // The key is in the Keystore behind the fingerprint: Kotlin signs.
+        signer: None,
     };
-    let client = Client::spawn(cfg, cols, rows, on_event);
+    let client = Client::spawn(cfg, cols, rows, locked == JNI_TRUE, on_event);
     let mut st = State {
         renderer,
         model: Model::new(),
@@ -280,4 +359,38 @@ pub extern "system" fn Java_org_olares_tuios2_Native_swipe(_env: JNIEnv, _cls: J
 #[no_mangle]
 pub extern "system" fn Java_org_olares_tuios2_Native_swipeEnd(_env: JNIEnv, _cls: JClass) {
     with_state(|st| st.scroll_px = 0.0);
+}
+
+/// Screen off or app hidden: disconnect and forget the resume token.
+#[no_mangle]
+pub extern "system" fn Java_org_olares_tuios2_Native_lock(_env: JNIEnv, _cls: JClass) {
+    with_state(|st| st.client.lock());
+}
+
+/// App shown again (or tap on the lock banner): connect, which asks for the
+/// fingerprint through `onEvent(NEED_SIGNATURE)`.
+#[no_mangle]
+pub extern "system" fn Java_org_olares_tuios2_Native_unlock(_env: JNIEnv, _cls: JClass) {
+    with_state(|st| st.client.unlock());
+}
+
+/// The Keystore signature for the last NEED_SIGNATURE, or null if cancelled.
+#[no_mangle]
+pub extern "system" fn Java_org_olares_tuios2_Native_signature(
+    env: JNIEnv,
+    _cls: JClass,
+    sig: JByteArray,
+) {
+    let sig = if sig.is_null() {
+        None
+    } else {
+        env.convert_byte_array(&sig).ok().filter(|s| !s.is_empty())
+    };
+    with_state(|st| st.client.signature(sig));
+}
+
+/// Copy the current tab's visible text; it comes back as `onEvent(CLIPBOARD)`.
+#[no_mangle]
+pub extern "system" fn Java_org_olares_tuios2_Native_copyScreen(_env: JNIEnv, _cls: JClass) {
+    with_state(|st| st.client.send(ClientMsg::CopyScreen));
 }

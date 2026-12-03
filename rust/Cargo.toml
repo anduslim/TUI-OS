@@ -12,7 +12,7 @@ members = [
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-rust-version = "1.85"
+rust-version = "1.87"
 
 [workspace.dependencies]
 tuios-proto = { path = "crates/tuios-proto" }
@@ -25,6 +25,11 @@ futures-util = { version = "0.3", default-features = false, features = ["sink", 
 unicode-width = "0.2"
 anyhow = "1"
 log = "0.4"
+sha2 = "0.10"
+hmac = "0.12"
+p256 = { version = "0.13", features = ["ecdsa", "pkcs8", "std"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "logging", "tls12"] }
 
 [profile.release]
 lto = "thin"
