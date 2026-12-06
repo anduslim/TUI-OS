@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Homee</title>
+<link rel="stylesheet" href="vendor/leaflet.css">
+<link rel="stylesheet" href="app.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230071e3'/%3E%3Cpath d='M8 16 16 9l8 7v8h-5v-5h-6v5H8z' fill='%23fff'/%3E%3C/svg%3E">
+</head>
+<body>
+<div id="boot"><div class="bootlogo"><svg viewBox="0 0 32 32" width="56" height="56"><rect width="32" height="32" rx="8" fill="#0071e3"/><path d="M8 16 16 9l8 7v8h-5v-5h-6v5H8z" fill="#fff"/></svg><b>Homee</b><span id="bootmsg">Loading every home in Singapore…</span><i class="bootbar"><i id="bootfill"></i></i></div></div>
+
+<header class="top">
+  <button class="iconbtn only-m" id="fbtn" aria-label="Filters"><svg viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M10 18h4"/></svg></button>
+  <a class="logo" href="#" id="logo"><svg viewBox="0 0 32 32" width="26" height="26"><rect width="32" height="32" rx="8" fill="#0071e3"/><path d="M8 16 16 9l8 7v8h-5v-5h-6v5H8z" fill="#fff"/></svg>Homee</a>
+  <div class="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg><input id="q" placeholder="Search a condo, HDB block, street, postal code or MRT" autocomplete="off" spellcheck="false"><div id="sugg" class="sugg" hidden></div></div>
+  <label class="colorby hide-m">Colour by
+    <select id="colorby">
+      <option value="type">Home type</option>
+      <option value="psf">Price per sq ft</option>
+      <option value="price">Typical price</option>
+      <option value="yield">Rental yield</option>
+      <option value="score">Homee score</option>
+      <option value="ret">Annual return</option>
+      <option value="lease">Lease left</option>
+      <option value="mrt">Walk to MRT</option>
+    </select></label>
+  <button class="iconbtn" id="theme" aria-label="Switch light or dark"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9 7 7 0 0 1-9-9z"/></svg></button>
+  <button class="btn" id="planbtn">Get my home plan</button>
+</header>
+
+<main class="shell">
+  <aside class="side" id="side">
+    <div class="sidehead">
+      <div><b class="count" id="count">0</b> <span id="countlbl">homes</span></div>
+      <button class="link" id="reset">Reset</button>
+    </div>
+    <div class="tabs"><button class="on" data-tab="filters">Filters</button><button data-tab="results">Results</button></div>
+    <div class="tabpane" id="pane-filters">
+      <section class="fg"><h4>Home type</h4><div class="chips" id="f-kind"></div></section>
+      <section class="fg"><h4>Budget <span class="val" id="v-price"></span></h4><div class="dual" id="f-price"></div></section>
+      <section class="fg"><h4>Price per sq ft <span class="val" id="v-psf"></span></h4><div class="dual" id="f-psf"></div></section>
+      <section class="fg"><h4>Where</h4>
+        <div class="chips" id="f-region"></div>
+        <div class="chips mt" id="f-seg"></div>
+        <div class="row2 mt"><select id="f-pa"><option value="">Any planning area</option></select><select id="f-district"><option value="">Any district</option></select></div>
+        <select id="f-town" class="mt"><option value="">Any HDB town</option></select>
+      </section>
+      <section class="fg"><h4>HDB flat type</h4><div class="chips" id="f-ft"></div></section>
+      <section class="fg"><h4>Tenure and age</h4>
+        <div class="chips" id="f-tenure"></div>
+        <label class="sl">Lease left at least <b id="v-lease">any</b><input type="range" id="f-lease" min="0" max="95" step="5" value="0"></label>
+        <label class="sl">Built (lease start) from <b id="v-built">any</b><input type="range" id="f-built" min="1960" max="2026" step="1" value="1960"></label>
+      </section>
+      <section class="fg"><h4>Getting around</h4>
+        <div class="chips" id="f-mrt"></div>
+        <label class="sl">Bus stops within 500 m, at least <b id="v-bus">any</b><input type="range" id="f-bus" min="0" max="15" value="0"></label>
+      </section>
+      <section class="fg"><h4>Schools</h4>
+        <label class="sl">Primary schools within 1 km, at least <b id="v-sch">any</b><input type="range" id="f-sch" min="0" max="5" value="0"></label>
+        <label class="tg"><input type="checkbox" id="f-popsch"> Near a popular primary school (1 km)</label>
+        <input id="f-school" list="schoollist" placeholder="Within 1 km of a specific school" class="mt"><datalist id="schoollist"></datalist>
+      </section>
+      <section class="fg"><h4>Daily needs nearby</h4><div class="chips" id="f-amen"></div></section>
+      <section class="fg"><h4>Numbers</h4>
+        <label class="sl">Homee score at least <b id="v-score">any</b><input type="range" id="f-score" min="0" max="5" step="0.5" value="0"></label>
+        <label class="sl">Rental yield at least <b id="v-yield">any</b><input type="range" id="f-yield" min="0" max="6" step="0.5" value="0"></label>
+        <label class="sl">Resales that made money, at least <b id="v-profit">any</b><input type="range" id="f-profit" min="0" max="100" step="5" value="0"></label>
+        <label class="tg"><input type="checkbox" id="f-traded"> Sold at least once in the last 2 years</label>
+      </section>
+      <section class="fg"><h4>Map layers</h4>
+        <label class="tg"><input type="checkbox" id="l-areas"> Planning areas, shaded by typical price per sq ft</label>
+        <label class="tg"><input type="checkbox" id="l-schools"> Popular primary schools</label>
+      </section>
+      <p class="fine" id="srcnote"></p>
+    </div>
+    <div class="tabpane" id="pane-results" hidden>
+      <div class="sortrow">Sort <select id="sort">
+        <option value="score">Highest Homee score</option><option value="psf_asc">Lowest price per sq ft</option><option value="psf_desc">Highest price per sq ft</option>
+        <option value="price_asc">Lowest typical price</option><option value="yield">Highest yield</option><option value="ret">Best annual return</option>
+        <option value="mrt">Nearest MRT</option><option value="recent">Most recently sold</option><option value="tx">Most sales</option></select></div>
+      <ol class="results" id="results"></ol>
+      <button class="link more" id="more" hidden>Show more</button>
+    </div>
+  </aside>
+
+  <section class="mapwrap">
+    <div id="map"></div>
+    <div class="legend" id="legend"></div>
+    <div class="maptools">
+      <button class="iconbtn" id="locate" aria-label="Fit all results"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+    </div>
+    <div class="tip" id="tip" hidden></div>
+    <div class="matchbar" id="matchbar" hidden><span id="matchtxt"></span><button class="link" id="matchclear">Clear</button></div>
+  </section>
+
+  <aside class="detail" id="detail" aria-live="polite">
+    <button class="close" id="dclose" aria-label="Close">×</button>
+    <div id="dbody"></div>
+  </aside>
+</main>
+
+<div class="tray" id="tray" hidden><div class="trayin"><span class="traylbl">Compare</span><div id="traylist"></div><button class="btn sm" id="cmpgo">Compare</button></div></div>
+
+<div class="modal" id="cmp" hidden><div class="sheet wide"><button class="close" data-close>×</button><h2>Compare homes</h2><div id="cmpbody" class="scrollx"></div></div></div>
+
+<div class="modal" id="plan" hidden><div class="sheet"><button class="close" data-close>×</button>
+  <div class="steps" id="psteps"></div>
+  <div id="pbody"></div>
+  <div class="pnav"><button class="btn ghost" id="pback">Back</button><span class="sp"></span><button class="btn" id="pnext">Next</button></div>
+</div></div>
+
+<div class="mei" id="mei">
+  <div class="meichat" id="meichat" hidden>
+    <div class="meihead"><b>Mei</b><span id="meistatus">Homee guide</span><span class="sp"></span>
+      <button class="iconbtn sm" id="voice" aria-pressed="true" aria-label="Voice on or off"><svg viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4zM16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/></svg></button>
+      <button class="iconbtn sm" id="meimin" aria-label="Close chat"><svg viewBox="0 0 24 24"><path d="M6 12h12"/></svg></button></div>
+    <div class="log" id="log"></div>
+    <div class="chips pad" id="mchips"></div>
+    <form class="ask" id="askf"><button type="button" class="iconbtn" id="mic" aria-label="Talk to Mei"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button><input id="mq" placeholder="Ask Mei anything about homes in Singapore" autocomplete="off"><button class="btn sm" type="submit">Send</button></form>
+  </div>
+  <div class="meicap" id="meicap" hidden></div>
+  <button class="meiface" id="meiface" aria-label="Talk to Mei"><canvas id="ring" width="200" height="200"></canvas><img id="meiimg" src="data/mei.png" alt=""><i class="dot"></i></button>
+</div>
+
+<script src="vendor/leaflet.js"></script>
+<script src="app.js"></script>
+<script src="detail.js"></script>
+<script src="plan.js"></script>
+<script src="mei.js"></script>
+</body>
+</html>
