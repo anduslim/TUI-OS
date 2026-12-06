@@ -71,8 +71,8 @@ function join(reason, then) {
       <div class="q"><label for="pjphone">WhatsApp number</label><input id="pjphone" type="tel" autocomplete="tel" placeholder="+65 9123 4567" required></div></div>
       <div class="q"><span>I'm looking to</span><div class="chips" id="pjintent"><button type="button" class="chip on" data-v="buy">Buy</button><button type="button" class="chip" data-v="sell">Sell</button><button type="button" class="chip" data-v="both">Buy and sell</button><button type="button" class="chip" data-v="explore">Just exploring</button></div></div>
       <div class="toggles">
-        <label class="tgl"><span><b>Price alerts</b><small>${ctx ? 'Starting with ' + fmt.esc(ctx) : 'For homes you watch'}</small></span><input type="checkbox" id="pjalerts" checked><i></i></label>
-        <label class="tgl"><span><b>Weekly market digest</b><small>Sales and price moves in the areas you like</small></span><input type="checkbox" id="pjdigest" checked><i></i></label>
+        <label class="tgl"><span><b>Price alerts</b><small>${ctx ? 'Starting with ' + fmt.esc(ctx) : 'For homes you watch'}</small></span><input type="checkbox" id="pjalerts"><i></i></label>
+        <label class="tgl"><span><b>Weekly market digest</b><small>Sales and price moves in the areas you like</small></span><input type="checkbox" id="pjdigest"><i></i></label>
       </div>
       <label class="consent"><input type="checkbox" id="pjconsent"><span>I agree that Homee and its licensed partner agent may contact me on WhatsApp about my home search, and keep my details for that purpose. I can ask for them to be deleted at any time.</span></label>
       <button class="btn wide" type="submit" id="pjgo">Join Homee Personal, free</button>

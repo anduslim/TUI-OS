@@ -366,3 +366,4 @@ input[type=range]{width:100%;accent-color:var(--blue);margin:6px 0 0}
 .estcard.locked .deal{filter:blur(5px);opacity:.6;pointer-events:none}
 .estcard.locked{padding-bottom:92px}
 a.btn{text-decoration:none}
+.prosheet{overflow-x:hidden}.proglow{max-width:100%}
