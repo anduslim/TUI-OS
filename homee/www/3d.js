@@ -28,7 +28,8 @@ const kindColor = () => ['match', ['get', 'k'], 'hdb', T.hdb, 'home', T.pvt, T.o
 map.on('load', () => {
   if (land) { map.addSource('land', {type: 'geojson', data: land});
     map.addLayer({id: 'green', type: 'fill', source: 'land', filter: ['==', ['get', 'k'], 'green'], paint: {'fill-color': T.green, 'fill-opacity': 1}});
-    map.addLayer({id: 'water', type: 'fill', source: 'land', filter: ['==', ['get', 'k'], 'water'], paint: {'fill-color': T.water}}); }
+    map.addLayer({id: 'water', type: 'fill', source: 'land', filter: ['all', ['==', ['get', 'k'], 'water'], ['==', ['geometry-type'], 'Polygon']], paint: {'fill-color': T.water}});
+    map.addLayer({id: 'waterline', type: 'line', source: 'land', filter: ['all', ['==', ['get', 'k'], 'water'], ['==', ['geometry-type'], 'LineString']], layout: {'line-cap': 'round', 'line-join': 'round'}, paint: {'line-color': T.water, 'line-width': ['interpolate', ['exponential', 2], ['zoom'], 14, 2, 19, 40]}}); }
   if (roads) { map.addSource('roads', {type: 'geojson', data: roads});
     map.addLayer({id: 'paths', type: 'line', source: 'roads', filter: ['in', ['get', 'k'], ['literal', ['path', 'footway', 'cycleway', 'pedestrian']]], paint: {'line-color': T.path, 'line-width': ['interpolate', ['exponential', 2], ['zoom'], 15, 1, 19, 6], 'line-dasharray': [2, 1.5]}});
     map.addLayer({id: 'roads', type: 'line', source: 'roads', filter: ['!', ['in', ['get', 'k'], ['literal', ['path', 'footway', 'cycleway', 'pedestrian']]]], layout: {'line-cap': 'round', 'line-join': 'round'},
@@ -125,7 +126,7 @@ function theme(name) {
   T = THEMES[name]; $('#t-dusk').classList.toggle('on', name === 'dusk'); $('#t-day').classList.toggle('on', name === 'day');
   document.documentElement.style.colorScheme = name === 'day' ? 'light' : 'dark';
   map.setPaintProperty('bg', 'background-color', T.bg);
-  if (map.getLayer('green')) { map.setPaintProperty('green', 'fill-color', T.green); map.setPaintProperty('water', 'fill-color', T.water); }
+  if (map.getLayer('green')) { map.setPaintProperty('green', 'fill-color', T.green); map.setPaintProperty('water', 'fill-color', T.water); map.setPaintProperty('waterline', 'line-color', T.water); }
   if (map.getLayer('roads')) { map.setPaintProperty('roads', 'line-color', ['match', ['get', 'k'], ['motorway', 'trunk', 'primary', 'secondary'], T.roadMajor, T.road]); map.setPaintProperty('paths', 'line-color', T.path); }
   map.setPaintProperty('b3d', 'fill-extrusion-color', ['case', ['boolean', ['feature-state', 'sel'], false], name === 'day' ? '#1d1d1f' : '#ffffff', ['boolean', ['feature-state', 'hover'], false], ['match', ['get', 'k'], 'hdb', '#9fd0ff', 'home', '#ffc39a', '#8a93a5'], kindColor()]);
   map.setLight({anchor: 'map', ...T.light});
