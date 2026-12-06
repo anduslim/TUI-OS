@@ -367,3 +367,16 @@ input[type=range]{width:100%;accent-color:var(--blue);margin:6px 0 0}
 .estcard.locked{padding-bottom:92px}
 a.btn{text-decoration:none}
 .prosheet{overflow-x:hidden}.proglow{max-width:100%}
+
+/* Smart map switch */
+.stylebox{position:absolute;left:50%;bottom:18px;transform:translateX(-50%);z-index:500;display:flex;flex-direction:column;align-items:center;gap:6px;pointer-events:none}
+.stylebox>*{pointer-events:auto}
+.seg2{display:flex;background:var(--glass);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);border-radius:980px;padding:3px;box-shadow:var(--shadow)}
+.seg2 button{border:0;background:none;border-radius:980px;padding:6px 14px;font-size:13px;font-weight:500;cursor:pointer;color:var(--mute)}
+.seg2 button.on{background:var(--ink);color:var(--bg)}
+.zhint{display:flex;align-items:center;gap:6px;background:var(--glass);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);border-radius:12px;padding:6px 12px;font-size:12px;box-shadow:var(--shadow);flex-wrap:wrap;justify-content:center}
+.zhint span{color:var(--mute)}.zhint span.on{color:var(--blue);font-weight:600}
+.zhint i{width:14px;height:1px;background:var(--line)}
+.zhint small{width:100%;text-align:center;color:var(--mute);font-size:11px}
+.tray:not([hidden])~.mapwrap .stylebox,.shell:has(~.tray:not([hidden])) .stylebox{bottom:84px}
+@media (max-width:820px){.stylebox{bottom:96px}}
