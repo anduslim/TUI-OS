@@ -221,7 +221,12 @@ class H(BaseHTTPRequestHandler):
             raise ValueError("phone and consent required")
         rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "phone": phone,
                "name": str(req.get("name", ""))[:80], "profile": req.get("profile"),
-               "plan": req.get("plan"), "shortlist": (req.get("shortlist") or [])[:30]}
+               "plan": req.get("plan"), "shortlist": (req.get("shortlist") or [])[:30],
+               "source": str(req.get("source", "plan"))[:20], "reason": str(req.get("reason", ""))[:20],
+               "prefs": req.get("prefs") if isinstance(req.get("prefs"), dict) else None,
+               "watch": [str(x)[:120] for x in (req.get("watch") or [])[:50]] if isinstance(req.get("watch"), list) else [],
+               "filters": str(req.get("filters", ""))[:2000]}
+        rec = {k: v for k, v in rec.items() if v not in (None, "", [])}
         line = json.dumps(rec, ensure_ascii=False)
         if len(line) > 50_000:
             raise ValueError("lead too large")

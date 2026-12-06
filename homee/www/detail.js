@@ -21,7 +21,7 @@ HM.showDetail = function (h, quiet) {
   <div><span class="kind"><i style="background:${HM.kindColor(h.kind)}"></i>${k.long}${h.seg ? ' · ' + h.seg : ''}</span>
     <div class="dname">${fmt.esc(h.name)}</div>
     <div class="daddr">${fmt.esc([h.street, h.postal ? 'S' + h.postal : '', h.district ? 'D' + String(h.district).padStart(2, '0') : '', HM.title(h.pa || '')].filter(Boolean).join(' · '))}</div>
-    <div class="dact"><button class="btn sm" data-a="mei">Ask Mei about this</button><button class="btn sm ghost" data-a="cmp">${HM.cmp.includes(h) ? 'Remove from compare' : 'Add to compare'}</button><button class="btn sm ghost" data-a="near">Show similar nearby</button></div>
+    <div class="dact"><button class="btn sm" data-a="mei">Ask Mei about this</button><button class="btn sm ghost" data-a="cmp">${HM.cmp.includes(h) ? 'Remove from compare' : 'Add to compare'}</button><button class="btn sm ghost" data-a="near">Show similar nearby</button><button class="btn sm ghost watch ${HM.personal?.watching(h) ? 'on' : ''}" data-a="watch"><svg viewBox="0 0 24 24"><path d="M6 9a6 6 0 1 1 12 0c0 6 2.5 7.5 2.5 7.5h-17S6 15 6 9zM10 20a2 2 0 0 0 4 0"/></svg><span>${HM.personal?.watching(h) ? 'Watching' : 'Watch price'}</span>${HM.personal?.on() ? '' : '<em class="pro">Personal</em>'}</button></div>
   </div>
   <div class="kpis">
     <div class="kpi"><b data-count="${h.psf_med || ''}" data-f="psf">${fmt.psf(h.psf_med)}</b><span>Price per sq ft, last 2 years</span></div>
@@ -31,7 +31,7 @@ HM.showDetail = function (h, quiet) {
   </div>
   <div class="card"><h3>${hdb ? 'Resale prices' : 'Price per sq ft'}<small>last 3 years · ${fmt.n(sales.length)} sales</small></h3>
     <div class="chart" id="dchart">${HM.byHome ? (sales.length ? '' : '<p class="empty">No sales in the last 3 years.</p>') : '<p class="empty">Loading sales…</p>'}</div><div class="keyline" id="dkey"></div></div>
-  ${sales.length ? `<div class="card"><h3>What's a unit here worth?<small>from recent sales</small></h3><div class="est" id="est"></div><div class="estout" id="estout"></div></div>` : ''}
+  ${sales.length ? `<div class="card estcard ${HM.personal?.on() ? '' : 'locked'}"><h3>What's a unit here worth?<small>from recent sales</small></h3><div class="est" id="est"></div><div class="estout" id="estout"></div><div class="deal"><label for="askp">Is it a good deal? <span class="pro">Personal</span></label><div class="money"><input id="askp" inputmode="numeric" placeholder="Type an asking price"></div><p id="dealout"></p></div>${HM.personal?.on() ? '' : '<button class="unlock" data-a="unlock"><span class="pro">Personal</span><b>See the estimate for your unit</b><small>Free with Homee Personal</small></button>'}</div>` : ''}
   ${parts.length ? `<div class="card"><h3>Homee score breakdown<small>${h.score?.toFixed(1)} of 5</small></h3><div class="bars">${parts.map(([kk, v]) => `<div class="barrow"><span>${PN[kk] || kk}</span><span class="b"><i data-w="${Math.min(100, (+v) / 5 * 100)}"></i></span><span class="n">${(+v).toFixed(1)}</span></div>`).join('')}</div></div>` : ''}
   <div class="card"><h3>Returns and rent</h3><dl class="facts">
     <dt>Resales that made money</dt><dd>${fmt.pct(h.profit_pct, 0)}</dd><dt>Typical annual return</dt><dd>${fmt.pct(h.ann_ret_pct)}</dd><dt>Typical holding period</dt><dd>${h.hold_yrs != null ? (+h.hold_yrs).toFixed(1) + ' years' : '–'}</dd>
@@ -65,6 +65,8 @@ HM.showDetail = function (h, quiet) {
     if (a === 'cmp') { HM.toggleCompare(h); e.target.textContent = HM.cmp.includes(h) ? 'Remove from compare' : 'Add to compare'; }
     if (a === 'near') { HM.match = new Set([h.i, ...nearest(h, 30, 1500).map(x => x.i)]); HM.showMatch(`Similar homes within 1.5 km of ${h.name}`); }
     if (a === 'plan') HM.plan.open({home: h});
+    if (a === 'watch') HM.personal.toggleWatch(h, e.target.closest('[data-a]'));
+    if (a === 'unlock') HM.personal.require('est');
   };
 };
 function countUp(b) {
@@ -149,9 +151,21 @@ function estimator(h, sales, hdb, psfOf) {
     const psf = base * (1 + slope * (fl - mf)), mid = psf * size;
     const lo = mid * .95, hi = mid * 1.05, all = pool.map(s => s.price), mn = Math.min(...all), mx = Math.max(...all);
     const pos = v => Math.max(0, Math.min(100, (v - mn) / ((mx - mn) || 1) * 100));
+    est = {mid, lo, hi, pool};
     out.innerHTML = `<b>${fmt.money(lo)} – ${fmt.money(hi)}</b><small>about ${fmt.psf(psf)} psf · based on ${pool.length} similar sales</small><div class="rangebar"><i style="left:${pos(lo)}%"></i><i style="left:${pos(hi)}%"></i></div><div class="keyline" style="justify-content:space-between"><span>${fmt.money(mn)} lowest</span><span>${fmt.money(mx)} highest</span></div>`;
   };
-  box.onchange = calc; calc();
+  let est = null;
+  const deal = () => {
+    const i = $('#askp'), o = $('#dealout'); if (!i || !est) return;
+    const v = +i.value.replace(/[^\d]/g, ''); i.value = v ? v.toLocaleString('en-SG') : '';
+    if (v < 50000) { o.textContent = ''; return; }
+    const d = (v - est.mid) / est.mid, pct = Math.abs(d * 100).toFixed(0);
+    const cheaper = est.pool.filter(x => x.price <= v).length, share = Math.round(cheaper / est.pool.length * 100);
+    const [cls, word] = d < -0.03 ? ['good', `About ${pct}% below the estimate. Looks like a good deal.`] : d <= 0.03 ? ['ok', 'Right around the estimate. A fair price.'] : d <= 0.08 ? ['warn', `About ${pct}% above the estimate. There may be room to negotiate.`] : ['bad', `About ${pct}% above the estimate. That's on the high side.`];
+    o.className = cls; o.innerHTML = `<b>${word}</b><small>${share}% of ${est.pool.length} similar sales went for this much or less.</small>`;
+  };
+  box.onchange = () => { calc(); deal(); }; calc();
+  const ai = $('#askp'); if (ai) ai.oninput = deal;
 }
 function rentBox(h, S, hdb) {
   const el = $('#rentbox'); if (!el) return;

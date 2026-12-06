@@ -65,6 +65,7 @@ async function load() {
   apply(true);
   setTimeout(() => $('#boot').classList.add('done'), reduce ? 0 : 250);
   setTimeout(fromHash, 600);
+  document.dispatchEvent(new Event('homee:ready'));
   // heavy, lazily used
   const [sp, sh, rp, rh, areas] = await Promise.all([getJSON('data/sales_p.json', true), getJSON('data/sales_h.json', true), getJSON('data/rent_p.json', true), getJSON('data/rent_h.json', true), getJSON('data/areas.geojson', true)]);
   HM.byHome = {};
@@ -110,7 +111,12 @@ function dual(el, steps, key, label, fmtv) {
     if (fire) apply();
   };
   a.oninput = b.oninput = () => sync(true);
-  el.set = (lo, hi) => { a.value = steps.findIndex(s => s >= lo); b.value = hi === Infinity ? n : Math.max(0, steps.findIndex(s => s >= hi)); sync(false); };
+  el.set = (lo, hi) => {
+    a.value = Math.max(0, steps.findIndex(s => s >= lo)); b.value = hi === Infinity ? n : Math.max(0, steps.findIndex(s => s >= hi)); sync(false);
+    // keep the exact numbers asked for (e.g. "under 1.5m"), not the nearest slider step
+    const exLo = lo > 0 && !steps.includes(lo), exHi = hi !== Infinity && !steps.includes(hi);
+    if (exLo || exHi) { HM.F[key] = [lo > 0 ? lo : steps[0], hi === Infinity ? steps[n] : hi]; out.textContent = `${lo > 0 ? fmtv(lo) : 'up to'}${lo > 0 && hi !== Infinity ? ' – ' : ' '}${hi === Infinity ? '+' : fmtv(hi)}`.replace(/^(\S+) \+$/, '$1+'); }
+  };
   sync(false);
   return el;
 }
@@ -434,7 +440,7 @@ $('#matchclear').onclick = () => { HM.match = null; $('#matchbar').hidden = true
 
 /* ---------- compare */
 HM.toggleCompare = function (h) {
-  const k = HM.cmp.indexOf(h); if (k >= 0) HM.cmp.splice(k, 1); else { if (HM.cmp.length >= 4) HM.cmp.shift(); HM.cmp.push(h); }
+  const k = HM.cmp.indexOf(h); if (k >= 0) HM.cmp.splice(k, 1); else { if (HM.personal && !HM.personal.canCompare(HM.cmp.length)) return HM.personal.require('cmp', () => HM.toggleCompare(h)); if (HM.cmp.length >= 4) HM.cmp.shift(); HM.cmp.push(h); }
   drawTray(); document.dispatchEvent(new Event('homee:cmp'));
 };
 function drawTray() {

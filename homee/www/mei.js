@@ -40,16 +40,27 @@ function viewStats() {
   return `Homes on the map now: ${F.length} of ${HM.homes.length}. Filters: ${HM.describeFilters()}.\n${lines.join('\n')}\nTop in view: ${top.join('; ') || 'none'}`;
 }
 const AREAS = () => [...new Set(HM.homes.map(h => h.pa).filter(Boolean))].sort().join(', ');
-function system() {
+function mentioned(text) {
+  const t = ' ' + String(text || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ') + ' ';
+  const out = [];
+  for (const h of HM.homes) {
+    const n = String(h.name || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
+    if (n.length >= 5 && t.includes(' ' + n + ' ') && h !== HM.sel) { out.push(h); if (out.length >= 3) break; }
+  }
+  return out;
+}
+function system(text) {
+  const named = mentioned(text);
   return `You are Mei, the friendly guide inside Homee, a Singapore home-buying app. You speak like a warm, sharp local property advisor: short, plain sentences, Singapore English, no jargon. Keep replies under 90 words unless asked for detail. Never use markdown, bullet symbols or emojis, because your words are read aloud.
 Homee shows public data on every HDB block, condo, EC, apartment and landed estate: prices and sales from URA and HDB (last 3 years), rents, yields, resale profits, MRT, schools and amenities. Homee does NOT list homes for sale, does not know which units are available, and never names sellers. If asked for listings or availability, say Homee gives a personalised shortlist and alerts once the user shares their needs in "Get my home plan", and a licensed agent follows up on WhatsApp.
-Use only the data given below. If something isn't in it, say you don't have it. Prices are typical (median) values, not valuations.
+Use only the data given below. The map filters only limit what's on screen: every home in Singapore is in Homee, so if a home isn't in the data below, offer to open it with a select action instead of saying it doesn't exist. Prices are typical (median) values, not valuations.
 You can control the app. When the user asks to find, show, filter, compare or open something, end your reply with ONE line exactly like <action>{...}</action> holding JSON with any of:
 "filters": {"reset":true|false, "kind":["hdb","condo","ec","apt","landed"], "region":["central","east","north","north-east","west"], "seg":["CCR","RCR","OCR"], "pa":"PLANNING AREA", "town":"HDB TOWN", "district":15, "maxPrice":1500000, "minPrice":0, "maxPsf":2000, "minPsf":0, "ft":["4 ROOM"], "tenure":["freehold"|"99"], "lease":60, "built":2010, "mrt":500, "sch":1, "popsch":true, "school":"Exact School Name", "amen":["hawker","super","mall","park","market","play"], "score":3.5, "yield":4, "profit":80, "traded":true},
 "select": "exact home name to open", "colour": "type|psf|price|yield|score|ret|lease|mrt", "compare": ["name1","name2"], "plan": true.
 Use "reset":true for a fresh search. Planning areas: ${AREAS()}.
 After an action, describe what you did in one sentence and one useful observation. Ask at most one follow-up question.
 ${HM.sel ? 'The user is looking at this home now: ' + JSON.stringify(slim(HM.sel)) : 'No home is open.'}
+${named.length ? 'Homes the user just named (from the full database, whatever the filters): ' + JSON.stringify(named.map(slim)) : ''}
 ${HM.cmp.length ? 'Compare tray: ' + JSON.stringify(HM.cmp.map(slim)) : ''}
 ${viewStats()}`;
 }
@@ -70,8 +81,8 @@ function runAction(a) {
 /* ---------- ask */
 HM.mei = {
   ask(text) {
-    if (busy) return; toggle(true); $('#mchips').innerHTML = '';
-    add('me', text); hist.push({role: 'user', content: text}); hist = hist.slice(-12);
+    if (busy) return; toggle(true); if (HM.personal && !HM.personal.allowAsk()) return; $('#mchips').innerHTML = '';
+    add('me', text); { const left = HM.personal ? HM.personal.asksLeft() : Infinity; if (left <= 2) add('act', left ? `${left} free question${left > 1 ? 's' : ''} left. Homee Personal makes it unlimited.` : 'Last free question. Homee Personal makes it unlimited.'); } hist.push({role: 'user', content: text}); hist = hist.slice(-12);
     unlockAudio();
     (llmOk ? askLLM(text) : Promise.reject(new Error('off'))).catch(() => { llmOk = false; local(text); });
   },
@@ -82,7 +93,7 @@ async function askLLM(text) {
   const bubble = add('ai', ''); bubble.innerHTML = '<span class="typing"><i></i><i></i><i></i></span>';
   let full = '', shown = '', spoken = 0;
   try {
-    const r = await fetch('api/chat', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({messages: [{role: 'system', content: system()}, ...hist], max_tokens: 500})});
+    const r = await fetch('api/chat', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({messages: [{role: 'system', content: system(text)}, ...hist], max_tokens: 500})});
     if (!r.ok || !r.body) throw new Error('chat ' + r.status);
     const rd = r.body.getReader(), dec = new TextDecoder(); let buf = '';
     for (;;) {

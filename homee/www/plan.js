@@ -57,6 +57,7 @@ function draw() {
     <div class="q"><label for="when">When do you want to move?</label><select id="when">${['Within 3 months', '3-6 months', '6-12 months', 'Just exploring'].map(w => `<option ${w === P.when ? 'selected' : ''}>${w}</option>`).join('')}</select></div></div>`;
   }
   if (step === 3) planStep(b);
+  if (step === 4 && HM.personal?.on()) { const m = HM.personal.me(); P.name = P.name || m.name || ''; P.phone = P.phone || m.phone || ''; }
   if (step === 4) b.innerHTML = `<div class="pstep"><h2>Make it personal.</h2><p>Mei will keep watching the market for you on WhatsApp: new sales at homes on your shortlist, price moves, and a weekly digest. A licensed agent arranges viewings and handles the paperwork for a fixed fee.</p>
     <div class="q"><label for="pname">Your name</label><input id="pname" value="${fmt.esc(P.name)}" autocomplete="name"></div>
     <div class="q"><label for="pphone">WhatsApp number</label><input id="pphone" type="tel" value="${fmt.esc(P.phone)}" placeholder="+65 9123 4567" autocomplete="tel"></div>
@@ -136,7 +137,7 @@ async function submit() {
   $('#pnext').disabled = true;
   try { const x = await fetch('api/lead', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)}); if (!x.ok) throw new Error(await x.text()); }
   catch (e) { $('#pnext').disabled = false; return HM.toast("Couldn't save that just now. Please try again."); }
-  $('#pnext').disabled = false;
+  $('#pnext').disabled = false; HM.personal?.remember(P.name, P.phone);
   const wa = String(HM.cfg.whatsapp || '').replace(/\D/g, '');
   const msg = `Hi, I'm ${P.name || 'a Homee user'}. I just made my Homee plan: budget up to ${fmt.full(r.price)}${P.want !== 'any' ? ', looking at ' + P.want : ''}${P.regions.size ? ' in the ' + [...P.regions].map(x => HM.title(x.replace(/ REGION/i, ''))).join('/') : ''}. Shortlist: ${(r.short || []).slice(0, 4).map(h => h.name).join(', ')}.`;
   $('#psteps').innerHTML = STEPS.map(() => '<i class="on"><b></b></i>').join('');
