@@ -64,6 +64,7 @@ async function load() {
   buildFilters(); initMap(); step(70, 'Reading recent sales…');
   apply(true);
   setTimeout(() => $('#boot').classList.add('done'), reduce ? 0 : 250);
+  setTimeout(fromHash, 600);
   // heavy, lazily used
   const [sp, sh, rp, rh, areas] = await Promise.all([getJSON('data/sales_p.json', true), getJSON('data/sales_h.json', true), getJSON('data/rent_p.json', true), getJSON('data/rent_h.json', true), getJSON('data/areas.geojson', true)]);
   HM.byHome = {};
@@ -75,6 +76,8 @@ async function load() {
   document.dispatchEvent(new Event('homee:sales'));
   if (HM.sel) HM.showDetail(HM.sel, true);
 }
+function fromHash() { const m = location.hash.match(/h=([^&]+)/); if (!m) return; const id = decodeURIComponent(m[1]), h = HM.homes.find(x => x.id === id); if (h) HM.select(h); }
+window.addEventListener('hashchange', fromHash);
 const normSch = HM.normSch = s => String(s || '').toLowerCase().replace(/primary|school|\(.*?\)|[^a-z ]/g, '').replace(/\s+/g, ' ').trim();
 
 /* ---------- filter state */

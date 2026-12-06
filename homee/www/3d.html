@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Homee 3D</title>
+<link rel="stylesheet" href="vendor/maplibre-gl.css">
+<style>
+:root{color-scheme:dark;--ink:#f5f5f7;--mute:#a1a1a6;--glass:rgba(22,24,32,.72);--blue:#0a84ff;--c-hdb:#5eb0ff;--c-pvt:#ff9f5a}
+*{box-sizing:border-box}html,body{margin:0;height:100%;background:#0d1320;color:var(--ink);font:15px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Inter,system-ui,sans-serif;-webkit-font-smoothing:antialiased;overflow:hidden}
+#map{position:fixed;inset:0}
+.top{position:fixed;top:14px;left:14px;right:14px;display:flex;gap:10px;align-items:center;z-index:5;pointer-events:none}
+.top>*{pointer-events:auto}
+.pill{background:var(--glass);backdrop-filter:blur(18px) saturate(160%);-webkit-backdrop-filter:blur(18px) saturate(160%);border-radius:980px;padding:8px 14px;font-size:13px;display:flex;gap:8px;align-items:center;border:1px solid rgba(255,255,255,.08)}
+.pill b{font-weight:600}.sp{flex:1}
+.pill button{background:none;border:0;color:var(--ink);font:inherit;cursor:pointer;padding:2px 4px;opacity:.6}.pill button.on{opacity:1;font-weight:600}
+a.pill{color:var(--ink);text-decoration:none}
+.legend{position:fixed;left:14px;bottom:18px;z-index:5}
+.legend i{width:10px;height:10px;border-radius:3px;display:inline-block}
+.card{position:fixed;left:50%;bottom:22px;transform:translate(-50%,130%);z-index:6;width:min(420px,calc(100vw - 28px));background:var(--glass);backdrop-filter:blur(22px) saturate(170%);-webkit-backdrop-filter:blur(22px) saturate(170%);border-radius:24px;padding:18px 20px;border:1px solid rgba(255,255,255,.1);transition:transform .5s cubic-bezier(.2,.8,.2,1)}
+.card.on{transform:translate(-50%,0)}
+.card .k{font-size:12px;font-weight:600;color:var(--mute);text-transform:uppercase;letter-spacing:.05em;display:flex;gap:6px;align-items:center}
+.card .k i{width:9px;height:9px;border-radius:50%}
+.card h2{margin:4px 0 10px;font-size:22px;letter-spacing:-.02em;line-height:1.15}
+.card .row{display:flex;gap:18px}.card .row div{flex:1}.card .row b{display:block;font-size:20px;letter-spacing:-.02em}.card .row span{font-size:12px;color:var(--mute)}
+.card .go{display:inline-flex;margin-top:14px;background:var(--blue);color:#fff;border-radius:980px;padding:9px 16px;text-decoration:none;font-weight:500;font-size:14px}
+.card .x{position:absolute;right:12px;top:10px;background:rgba(255,255,255,.12);border:0;color:var(--ink);width:28px;height:28px;border-radius:50%;cursor:pointer;font-size:16px}
+/* onboarding */
+#intro{position:fixed;inset:0;z-index:10;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;padding:0 24px 9vh;text-align:center;background:linear-gradient(180deg,rgba(13,19,32,0) 35%,rgba(13,19,32,.55) 65%,rgba(13,19,32,.92));transition:opacity .8s}
+#intro.off{opacity:0;pointer-events:none}
+#hello{font-size:clamp(56px,13vw,96px);font-weight:800;letter-spacing:-.04em;line-height:1;height:1.1em;position:relative;width:100%}
+#hello span{position:absolute;left:0;right:0;transition:opacity .6s,transform .6s,filter .6s}
+#hello span.out{opacity:0;transform:translateY(-18px);filter:blur(8px)}
+#hello span.in{opacity:0;transform:translateY(18px);filter:blur(8px)}
+#intro p{font-size:clamp(17px,2.4vw,21px);color:#d8dbe2;max-width:520px;margin:18px 0 26px}
+#intro .cta{display:flex;gap:10px;align-items:center}
+#intro button{border:0;border-radius:980px;padding:15px 30px;font:600 17px/1 inherit;font-family:inherit;cursor:pointer;background:rgba(255,255,255,.14);color:#fff;backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border:1px solid rgba(255,255,255,.18);transition:transform .15s,background .2s}
+#intro button:hover{background:rgba(255,255,255,.22)}#intro button:active{transform:scale(.97)}
+#intro .mei{width:54px;height:54px;border-radius:50%;object-fit:cover;object-position:50% 20%;border:2px solid rgba(255,255,255,.6);animation:bob 4s ease-in-out infinite}
+.dots{display:flex;gap:8px;margin-top:22px}.dots i{width:7px;height:7px;border-radius:50%;background:rgba(255,255,255,.3);transition:background .3s,width .3s}.dots i.on{background:#fff;width:20px;border-radius:4px}
+@keyframes bob{0%,100%{transform:translateY(0)}50%{transform:translateY(-4px)}}
+.maplibregl-ctrl-attrib{font-size:10px;background:rgba(0,0,0,.4)!important;color:#bbb}.maplibregl-ctrl-attrib a{color:#ddd}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div class="top"><a class="pill" href="./"><b>Homee</b> · 3D preview</a><span class="sp"></span>
+  <div class="pill"><button id="t-dusk" class="on">Dusk</button><button id="t-day">Day</button></div>
+  <div class="pill"><button id="tour">Tour</button></div></div>
+<div class="legend pill"><i style="background:var(--c-hdb)"></i>HDB <i style="background:var(--c-pvt);margin-left:8px"></i>Condo <i style="background:#6b7486;margin-left:8px"></i>Other</div>
+<div class="card" id="card"><button class="x" id="cx">×</button><div id="cbody"></div></div>
+<div id="intro">
+  <div id="hello"></div>
+  <p id="sub">I'm Mei. Let's find a home that fits your life, block by block.</p>
+  <div class="cta"><img class="mei" src="data/mei.png" alt=""><button id="start">Show me around</button></div>
+  <div class="dots" id="dots"></div>
+</div>
+<script src="vendor/maplibre-gl.js"></script>
+<script type="module" src="3d.js"></script>
+</body>
+</html>
