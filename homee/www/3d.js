@@ -13,7 +13,10 @@ let T = THEMES.dusk, homes = {}, sel = null, center = [103.846, 1.358];
 
 const [buildings, roads, land, trees, homeRows] = await Promise.all(['buildings.geojson', 'roads.geojson', 'land.geojson', 'trees.geojson', 'homes.json'].map(f => fetch(D + f).then(r => r.ok ? r.json() : null).catch(() => null)));
 (homeRows || []).forEach(r => homes[r[0]] = {id: r[0], kind: r[1], name: r[2], lat: r[3], lng: r[4], psf: r[5], price: r[6]});
-if (buildings) { let i = 0; for (const f of buildings.features) f.id = ++i; }
+const byHid = {};
+if (buildings) { let i = 0; for (const f of buildings.features) { f.id = ++i; const h = f.properties.hid; if (h) (byHid[h] ||= []).push(f.id); } }
+const group = (fid, hid) => hid && byHid[hid] ? byHid[hid] : [fid];
+const setAll = (ids, st) => { for (const id of ids) map.setFeatureState({source: 'b', id}, st); };
 // centre on the data
 if (buildings && buildings.features.length) { let x = 0, y = 0, n = 0; for (const f of buildings.features) { const c = f.geometry.coordinates[0][0]; if (Array.isArray(c) && typeof c[0] === 'number') { x += c[0]; y += c[1]; n++; } } if (n) center = [x / n, y / n]; }
 
@@ -102,8 +105,8 @@ const HM3 = window.HM3 = {};
 /* ---------- interaction */
 function hookup() {
   let hov = null;
-  map.on('mousemove', 'b3d', e => { const f = e.features[0]; if (hov !== null) map.setFeatureState({source: 'b', id: hov}, {hover: false}); hov = f.properties.hid ? f.id : null; if (hov !== null) map.setFeatureState({source: 'b', id: hov}, {hover: true}); map.getCanvas().style.cursor = hov !== null ? 'pointer' : ''; });
-  map.on('mouseleave', 'b3d', () => { if (hov !== null) map.setFeatureState({source: 'b', id: hov}, {hover: false}); hov = null; map.getCanvas().style.cursor = ''; });
+  map.on('mousemove', 'b3d', e => { const f = e.features[0]; if (hov) setAll(hov, {hover: false}); hov = f.properties.hid ? group(f.id, f.properties.hid) : null; if (hov) setAll(hov, {hover: true}); map.getCanvas().style.cursor = hov ? 'pointer' : ''; });
+  map.on('mouseleave', 'b3d', () => { if (hov) setAll(hov, {hover: false}); hov = null; map.getCanvas().style.cursor = ''; });
   map.on('click', 'b3d', e => { const f = e.features.find(x => x.properties.hid); if (f) pick(f.id, f.properties.hid, e.lngLat); });
   $('#cx').onclick = () => unpick();
   $('#t-dusk').onclick = () => theme('dusk'); $('#t-day').onclick = () => theme('day');
@@ -111,9 +114,9 @@ function hookup() {
 }
 let liftRaf;
 function pick(fid, hid, ll) {
-  unpick(true); sel = fid; map.setFeatureState({source: 'b', id: fid}, {sel: true});
+  unpick(true); sel = group(fid, hid); setAll(sel, {sel: true});
   const t0 = performance.now(); cancelAnimationFrame(liftRaf);
-  const tick = t => { const k = (t - t0) / 1000; map.setFeatureState({source: 'b', id: fid}, {lift: reduce ? 6 : 6 + Math.sin(k * 3) * 3}); liftRaf = requestAnimationFrame(tick); }; liftRaf = requestAnimationFrame(tick);
+  const tick = t => { const k = (t - t0) / 1000; setAll(sel || [fid], {lift: reduce ? 6 : 6 + Math.sin(k * 3) * 3}); liftRaf = requestAnimationFrame(tick); }; liftRaf = requestAnimationFrame(tick);
   const h = homes[hid] || {name: 'Home', kind: 'hdb'};
   const fmt = v => v == null ? '–' : v >= 1e6 ? 'S$' + (v / 1e6).toFixed(2).replace(/\.?0+$/, '') + 'M' : 'S$' + Math.round(v / 1000) + 'k';
   const esc = s => String(s).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
@@ -121,7 +124,7 @@ function pick(fid, hid, ll) {
   $('#card').classList.add('on');
   map.easeTo({center: ll || map.getCenter(), zoom: Math.max(map.getZoom(), 16.8), pitch: 62, duration: reduce ? 0 : 1200, offset: [0, -80]});
 }
-function unpick(keep) { if (sel !== null) map.setFeatureState({source: 'b', id: sel}, {sel: false, lift: 0}); cancelAnimationFrame(liftRaf); sel = null; if (!keep) $('#card').classList.remove('on'); }
+function unpick(keep) { if (sel) setAll(sel, {sel: false, lift: 0}); cancelAnimationFrame(liftRaf); sel = null; if (!keep) $('#card').classList.remove('on'); }
 function theme(name) {
   T = THEMES[name]; $('#t-dusk').classList.toggle('on', name === 'dusk'); $('#t-day').classList.toggle('on', name === 'day');
   document.documentElement.style.colorScheme = name === 'day' ? 'light' : 'dark';
