@@ -8,6 +8,30 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
 
+use crate::health::HealthConfig;
+use crate::hermes::HermesConfig;
+use crate::metrics::MetricsConfig;
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct PanelsConfig {
+    /// Width of each side panel in columns.
+    pub width: u16,
+    /// Panels shown to a device that hasn't chosen yet.
+    pub metrics_open: bool,
+    pub agents_open: bool,
+}
+
+impl Default for PanelsConfig {
+    fn default() -> Self {
+        PanelsConfig {
+            width: 30,
+            metrics_open: false,
+            agents_open: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct TabConfig {
@@ -41,6 +65,13 @@ pub struct Config {
     /// screen stays on. The Boox drops the token when the screen turns off
     /// anyway.
     pub resume_hours: u64,
+    pub panels: PanelsConfig,
+    /// Left panel: Olares metrics from Prometheus.
+    pub metrics: MetricsConfig,
+    /// Left panel, below the metrics: Apple Health snapshot.
+    pub health: HealthConfig,
+    /// Right panel, below Claude Code: Hermes status.
+    pub hermes: HermesConfig,
 
     /// Phase 1 settings, still accepted so an old config file loads.
     /// `command` becomes a single "Shell" tab; `token` is ignored.
@@ -63,6 +94,10 @@ impl Default for Config {
             coalesce_ms: 50,
             scrollback: 5000,
             resume_hours: 12,
+            panels: PanelsConfig::default(),
+            metrics: MetricsConfig::default(),
+            health: HealthConfig::default(),
+            hermes: HermesConfig::default(),
             command: None,
             cwd: None,
             token: None,
@@ -126,6 +161,9 @@ impl Config {
                 bail!("every tab needs a name");
             }
         }
+        if !(16..=60).contains(&self.panels.width) {
+            bail!("panels.width must be 16 to 60 columns");
+        }
         if !self.url.starts_with("wss://") {
             bail!("url must start with wss:// (tuiosd always uses TLS)");
         }
@@ -159,6 +197,34 @@ command = ["tmux", "new", "-A", "-s", "agent", "kubectl exec -it -n claudecode-a
 [[tab]]
 name = "K9s"
 command = ["k9s"]
+
+# Side panels: Ctrl+Shift+M (metrics, left) and Ctrl+Shift+A (agents, right),
+# or tap the buttons at the right end of the tab bar.
+[panels]
+width = 30
+
+[metrics]
+# KubeSphere Prometheus through the socat proxy on host port 9090.
+prometheus_url = "http://127.0.0.1:9090"
+interval_secs = 10
+
+[health]
+# Apple Health snapshot from Conduit (written by ~/tuiosd-health/export-health.sh).
+# A missing file hides the section.
+file = "/home/olares/.local/share/tuiosd/health.json"
+
+# Claude Code reports to the agents panel through hooks; add them with:
+#   tuiosd hook claude --print-settings     (merge into ~/.claude/settings.json)
+
+[hermes]
+# The hermesgateway service (kubectl get svc -n hermesagent-anduslim).
+# Empty url = no Hermes section.
+url = ""
+# A file holding API_SERVER_KEY from Hermes' /opt/data/.env (chmod 600).
+key_file = "/home/olares/.config/tuiosd/hermes.key"
+interval_secs = 30
+# Open kanban tasks (Conduit's Tasks board):
+# kanban_command = ["kubectl", "exec", "-n", "hermesagent-anduslim", "deploy/hermesagent", "--", "hermes", "kanban", "list", "--json"]
 "#;
 
 #[cfg(test)]
@@ -171,6 +237,9 @@ mod tests {
         let names: Vec<_> = cfg.tabs.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(names, ["Shell", "Agent", "K9s"]);
         assert_eq!(cfg.coalesce_ms, 50);
+        assert_eq!(cfg.panels.width, 30);
+        assert_eq!(cfg.metrics.prometheus_url, "http://127.0.0.1:9090");
+        assert!(!cfg.hermes.enabled());
     }
 
     #[test]
