@@ -22,6 +22,8 @@ const USAGE: &str = "usage:
   tuiosd pair [--name NAME]              pair a device (prints a code and an adb command)
   tuiosd devices                         list paired devices
   tuiosd devices revoke NAME             unpair a device; it is disconnected within seconds
+  tuiosd hook claude                     (run by Claude Code hooks) record an event for the agents panel
+  tuiosd hook claude --print-settings    print the hooks block for ~/.claude/settings.json
   tuiosd --print-config                  print an example config
   tuiosd --version";
 
@@ -51,6 +53,35 @@ async fn main() -> Result<()> {
         }
     }
     let path = path.unwrap_or_else(Config::default_path);
+
+    // Hooks run inside Claude Code: no config parsing, never an error exit.
+    if rest.first().map(String::as_str) == Some("hook") {
+        let state_dir = match path.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+            _ => PathBuf::from("."),
+        };
+        match rest
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .as_slice()
+        {
+            ["hook", "claude"] => {
+                if let Err(e) = tuiosd::agents::hook_claude(&state_dir) {
+                    eprintln!("tuiosd hook: {e:#}");
+                }
+            }
+            ["hook", "claude", "--print-settings"] => {
+                let exe = std::env::current_exe()
+                    .ok()
+                    .and_then(|p| p.to_str().map(String::from))
+                    .unwrap_or_else(|| "/usr/local/bin/tuiosd".into());
+                println!("{}", tuiosd::agents::claude_settings(&exe));
+            }
+            _ => bail!("usage: tuiosd hook claude [--print-settings]"),
+        }
+        return Ok(());
+    }
     let cfg = Config::load(&path)?;
 
     match rest

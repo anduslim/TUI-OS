@@ -4,8 +4,9 @@
 //! Tabs are shared by every client (the laptop and the Boox see the same
 //! sessions), but each client picks its own current tab.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
@@ -24,7 +25,8 @@ use tuios_proto::{
 };
 
 use crate::auth::{self, ResumeTokens, TlsIdentity};
-use crate::config::Config;
+use crate::config::{Config, PanelsConfig};
+use crate::panels::{self, PanelLine, PanelRx};
 use crate::session::{Session, SessionEvent, SessionSpec};
 
 /// How long a client has to answer the challenge. Long enough for the
@@ -39,6 +41,11 @@ pub struct Server {
     pub tls: TlsAcceptor,
     pub cert: CertFingerprint,
     pub resume: ResumeTokens,
+    pub panels: PanelsConfig,
+    pub metrics: PanelRx,
+    pub agents: PanelRx,
+    /// Which panels each device had open, so a reconnect keeps them.
+    open_panels: Mutex<HashMap<String, (bool, bool)>>,
 }
 
 impl Server {
@@ -53,12 +60,51 @@ impl Server {
             .iter()
             .map(|t| Session::start(SessionSpec::from_tab(cfg, t), 80, 23))
             .collect::<Result<Vec<_>>>()?;
+        let width = cfg.panels.width as usize;
+        let (mtx, metrics) = panels::channel(vec![
+            PanelLine::bold("Olares One"),
+            PanelLine::dim("loading…"),
+        ]);
+        // The left panel is the metrics, then Apple Health below them.
+        let (sys_tx, mut sys_rx) = panels::channel(vec![
+            PanelLine::bold("Olares One"),
+            PanelLine::dim("loading…"),
+        ]);
+        let (health_tx, mut health_rx) = panels::channel(vec![]);
+        tokio::spawn(crate::metrics::run(cfg.metrics.clone(), width, sys_tx));
+        tokio::spawn(crate::health::run(cfg.health.clone(), width, health_tx));
+        tokio::spawn(async move {
+            loop {
+                let mut lines = sys_rx.borrow_and_update().lines.clone();
+                let health = health_rx.borrow_and_update().lines.clone();
+                if !health.is_empty() {
+                    lines.push(PanelLine::plain(""));
+                    lines.extend(health);
+                }
+                panels::publish(&mtx, lines);
+                tokio::select! {
+                    r = sys_rx.changed() => if r.is_err() { break },
+                    r = health_rx.changed() => if r.is_err() { break },
+                }
+            }
+        });
+        let (atx, agents) = panels::channel(vec![PanelLine::bold("Claude Code")]);
+        tokio::spawn(crate::agents::run(
+            cfg.state_dir.clone(),
+            cfg.hermes.clone(),
+            width,
+            atx,
+        ));
         Ok(Arc::new(Server {
             tabs,
             state_dir: cfg.state_dir.clone(),
             tls: TlsAcceptor::from(config),
             cert: fingerprint,
             resume: ResumeTokens::new(Duration::from_secs(cfg.resume_hours.max(1) * 3600)),
+            panels: cfg.panels.clone(),
+            metrics,
+            agents,
+            open_panels: Mutex::new(HashMap::new()),
         }))
     }
 
@@ -188,7 +234,25 @@ impl Server {
         })))
         .await?;
 
-        let mut view = View::new(&self.tabs, cols, rows);
+        let open = self
+            .open_panels
+            .lock()
+            .unwrap()
+            .get(&name)
+            .copied()
+            .unwrap_or((self.panels.metrics_open, self.panels.agents_open));
+        let mut view = View::new(
+            &self.tabs,
+            cols,
+            rows,
+            Panels {
+                width: self.panels.width,
+                left_open: open.0,
+                right_open: open.1,
+                left: self.metrics.clone(),
+                right: self.agents.clone(),
+            },
+        );
         let mut revoke_check = tokio::time::interval(REVOKE_CHECK);
         let mut bar_check = tokio::time::interval(Duration::from_secs(1));
         loop {
@@ -215,6 +279,20 @@ impl Server {
                         Err(broadcast::error::RecvError::Closed) => break,
                     };
                     ws.send(Message::binary(encode(&msg))).await?;
+                }
+                changed = view.panels.left.changed(), if view.panels.left_open => {
+                    if changed.is_err() { break; }
+                    view.panels.left.borrow_and_update();
+                    if let Some(f) = view.frame() {
+                        ws.send(Message::binary(encode(&ServerMsg::Frame(f)))).await?;
+                    }
+                }
+                changed = view.panels.right.changed(), if view.panels.right_open => {
+                    if changed.is_err() { break; }
+                    view.panels.right.borrow_and_update();
+                    if let Some(f) = view.frame() {
+                        ws.send(Message::binary(encode(&ServerMsg::Frame(f)))).await?;
+                    }
                 }
                 _ = bar_check.tick() => {
                     // A background tab rang its bell (Claude Code waiting for you).
@@ -243,7 +321,12 @@ impl Server {
                         Ok(m) => m,
                         Err(e) => { log::warn!("device {name:?}: undecodable message: {e}"); continue; }
                     };
+                    let before = (view.panels.left_open, view.panels.right_open);
                     let reply = view.dispatch(msg);
+                    let after = (view.panels.left_open, view.panels.right_open);
+                    if before != after {
+                        self.open_panels.lock().unwrap().insert(name.clone(), after);
+                    }
                     if let Some(r) = reply {
                         ws.send(Message::binary(encode(&r))).await?;
                     }
@@ -260,13 +343,62 @@ impl Server {
     }
 }
 
-/// One client's view: which tab it shows, at what size, and what it was last
-/// sent, so each frame only carries the rows that changed.
+/// The side panels one client sees.
+struct Panels {
+    width: u16,
+    left_open: bool,
+    right_open: bool,
+    left: PanelRx,
+    right: PanelRx,
+}
+
+/// Where things go across the screen's width.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Layout {
+    left: u16,
+    right: u16,
+    /// First terminal column and the terminal's width.
+    term_x: u16,
+    term_cols: u16,
+}
+
+/// Fits the open panels beside a terminal at least `MIN_TERM` wide,
+/// narrowing them first and dropping the right one if need be.
+fn layout(cols: u16, width: u16, left_open: bool, right_open: bool) -> Layout {
+    const MIN_TERM: u16 = 20;
+    const MIN_PANEL: u16 = 16;
+    let try_fit = |l: bool, r: bool| -> Option<(u16, u16)> {
+        let n = l as u16 + r as u16;
+        if n == 0 {
+            return Some((0, 0));
+        }
+        // Each panel takes its width plus a separator column.
+        let room = cols.saturating_sub(MIN_TERM) / n;
+        let w = width.min(room.saturating_sub(1));
+        (w >= MIN_PANEL).then_some((if l { w } else { 0 }, if r { w } else { 0 }))
+    };
+    let (left, right) = try_fit(left_open, right_open)
+        .or_else(|| try_fit(left_open, false))
+        .or_else(|| try_fit(false, right_open))
+        .unwrap_or((0, 0));
+    let term_x = if left > 0 { left + 1 } else { 0 };
+    let used = term_x + if right > 0 { right + 1 } else { 0 };
+    Layout {
+        left,
+        right,
+        term_x,
+        term_cols: cols.saturating_sub(used).max(2),
+    }
+}
+
+/// One client's view: which tab it shows, at what size, which panels, and
+/// what it was last sent, so each frame only carries the rows that changed.
 struct View {
     tabs: Vec<Arc<Session>>,
     active: usize,
     cols: u16,
     rows: u16,
+    panels: Panels,
     screens: Vec<watch::Receiver<Arc<Screen>>>,
     events: broadcast::Receiver<SessionEvent>,
     /// Bell count per tab when this client last looked at it.
@@ -277,8 +409,11 @@ struct View {
     needs_frame: bool,
 }
 
+const BTN_METRICS: &str = " Metrics ";
+const BTN_AGENTS: &str = " Agents ";
+
 impl View {
-    fn new(tabs: &[Arc<Session>], cols: u16, rows: u16) -> View {
+    fn new(tabs: &[Arc<Session>], cols: u16, rows: u16, panels: Panels) -> View {
         let screens = tabs.iter().map(|t| t.subscribe().0).collect();
         let seen_bells = tabs.iter().map(|t| t.bells()).collect();
         let mut v = View {
@@ -286,6 +421,7 @@ impl View {
             active: 0,
             cols,
             rows,
+            panels,
             screens,
             events: tabs[0].subscribe().1,
             seen_bells,
@@ -298,6 +434,21 @@ impl View {
         v
     }
 
+    fn layout(&self) -> Layout {
+        layout(
+            self.cols,
+            self.panels.width,
+            self.panels.left_open,
+            self.panels.right_open,
+        )
+    }
+
+    /// Gives the current tab the terminal area's size.
+    fn resize_active(&self) {
+        let l = self.layout();
+        self.tabs[self.active].resize(l.term_cols, self.rows.saturating_sub(1).max(1));
+    }
+
     fn select(&mut self, i: usize) {
         if i >= self.tabs.len() {
             return;
@@ -307,11 +458,26 @@ impl View {
         self.seen_bells[i] = self.tabs[i].bells();
         self.marked[i] = false;
         // The newest viewer decides a tab's size, like tmux's "latest".
-        self.tabs[i].resize(self.cols, self.rows.saturating_sub(1).max(1));
-        // A full frame gives the E-ink one clean refresh on a tab switch.
+        self.resize_active();
+        self.repaint();
+    }
+
+    /// A full frame next: the E-ink gets one clean refresh (tab switch,
+    /// panel opened or closed).
+    fn repaint(&mut self) {
         self.last = None;
         self.needs_frame = true;
-        self.screens[i].mark_changed();
+        self.screens[self.active].mark_changed();
+    }
+
+    fn toggle(&mut self, left: bool) {
+        if left {
+            self.panels.left_open = !self.panels.left_open;
+        } else {
+            self.panels.right_open = !self.panels.right_open;
+        }
+        self.resize_active();
+        self.repaint();
     }
 
     fn refresh_marks(&mut self) -> bool {
@@ -340,36 +506,89 @@ impl View {
         out
     }
 
-    /// The tab's screen below a tab bar.
+    /// Start columns of the Metrics and Agents buttons (right end of the bar).
+    fn buttons(&self) -> (u16, u16) {
+        let agents = self.cols.saturating_sub(BTN_AGENTS.len() as u16);
+        let metrics = agents.saturating_sub(BTN_METRICS.len() as u16 + 1);
+        (metrics, agents)
+    }
+
+    /// Tab bar, then the panels and the tab's screen side by side.
     fn compose(&self) -> Screen {
         let inner = self.screens[self.active].borrow().clone();
-        let mut screen = Screen::new(inner.cols, inner.rows + 1);
-        let bar = screen.row_mut(0);
+        let lay = self.layout();
+        let mut screen = Screen::new(self.cols, self.rows.max(2));
+        let inverse = Style {
+            flags: Style::INVERSE | Style::BOLD,
+            ..Style::default()
+        };
+        let put = |screen: &mut Screen, row: u16, col: u16, text: &str, style: Style, max: u16| {
+            let r = screen.row_mut(row);
+            let end = ((col + max) as usize).min(r.len());
+            for (c, ch) in (col as usize..end).zip(text.chars()) {
+                let ch = match unicode_width::UnicodeWidthChar::width(ch) {
+                    Some(1) => ch,
+                    _ => '?',
+                };
+                r[c] = Cell { ch, style };
+            }
+        };
         for (i, (text, start, _)) in self.labels().into_iter().enumerate() {
             let style = if i == self.active {
-                Style {
-                    flags: Style::INVERSE | Style::BOLD,
-                    ..Style::default()
-                }
+                inverse
             } else {
                 Style::default()
             };
-            for (k, ch) in text.chars().enumerate() {
-                if let Some(cell) = bar.get_mut(start as usize + k) {
-                    *cell = Cell { ch, style };
+            let n = text.chars().count() as u16;
+            put(&mut screen, 0, start, &text, style, n);
+            put(&mut screen, 0, start + n, "│", Style::default(), 1);
+        }
+        let (bm, ba) = self.buttons();
+        let style_of = |open: bool| if open { inverse } else { Style::default() };
+        put(
+            &mut screen,
+            0,
+            bm,
+            BTN_METRICS,
+            style_of(self.panels.left_open),
+            9,
+        );
+        put(
+            &mut screen,
+            0,
+            ba,
+            BTN_AGENTS,
+            style_of(self.panels.right_open),
+            8,
+        );
+
+        let body = screen.rows - 1;
+        let side = |screen: &mut Screen, rx: &PanelRx, x: u16, w: u16, sep: u16| {
+            let panel = rx.borrow().clone();
+            for r in 0..body {
+                if let Some(line) = panel.lines.get(r as usize) {
+                    put(screen, r + 1, x, &line.text, line.style, w);
                 }
+                put(screen, r + 1, sep, "│", Style::default(), 1);
             }
-            if let Some(cell) = bar.get_mut(start as usize + text.chars().count()) {
-                *cell = Cell {
-                    ch: '│',
-                    style: Style::default(),
-                };
-            }
+        };
+        if lay.left > 0 {
+            side(&mut screen, &self.panels.left, 0, lay.left, lay.left);
         }
-        for r in 0..inner.rows {
-            screen.row_mut(r + 1).copy_from_slice(inner.row(r));
+        if lay.right > 0 {
+            let x = self.cols - lay.right;
+            side(&mut screen, &self.panels.right, x, lay.right, x - 1);
         }
-        screen.cursor = inner.cursor.map(|(c, r)| (c, r + 1));
+        let w = (inner.cols.min(lay.term_cols)) as usize;
+        for r in 0..inner.rows.min(body) {
+            let dst = screen.row_mut(r + 1);
+            let x = lay.term_x as usize;
+            dst[x..x + w].copy_from_slice(&inner.row(r)[..w]);
+        }
+        screen.cursor = inner
+            .cursor
+            .filter(|(c, r)| *c < lay.term_cols && *r < body)
+            .map(|(c, r)| (c + lay.term_x, r + 1));
         screen
     }
 
@@ -397,6 +616,17 @@ impl View {
             {
                 self.select(c as usize - '1' as usize)
             }
+            // Ctrl+Shift+M / Ctrl+Shift+A toggle the panels. The laptop folds
+            // Shift into the letter; the Boox sends the Shift bit.
+            ClientMsg::Key {
+                key: Key::Char(c),
+                mods: m,
+            } if m & (mods::CTRL | mods::ALT) == mods::CTRL
+                && (m & mods::SHIFT != 0 || c.is_ascii_uppercase())
+                && matches!(c.to_ascii_lowercase(), 'm' | 'a') =>
+            {
+                self.toggle(c.eq_ignore_ascii_case(&'m'))
+            }
             ClientMsg::SelectTab(i) => self.select(i as usize),
             ClientMsg::Key { key, mods } => session.key(key, mods),
             ClientMsg::Text(t) => session.text(&t),
@@ -404,11 +634,17 @@ impl View {
             ClientMsg::Resize { cols, rows } => {
                 self.cols = cols;
                 self.rows = rows;
-                session.resize(cols, rows.saturating_sub(1).max(1));
+                self.resize_active();
+                self.repaint();
             }
             ClientMsg::Scroll { lines } => session.scroll(lines),
             ClientMsg::Tap { col, row: 0 } => {
-                if let Some(i) = self
+                let (bm, ba) = self.buttons();
+                if (ba..ba + BTN_AGENTS.len() as u16).contains(&col) {
+                    self.toggle(false);
+                } else if (bm..bm + BTN_METRICS.len() as u16).contains(&col) {
+                    self.toggle(true);
+                } else if let Some(i) = self
                     .labels()
                     .iter()
                     .position(|(_, s, e)| (*s..*e).contains(&col))
@@ -416,10 +652,50 @@ impl View {
                     self.select(i);
                 }
             }
-            ClientMsg::Tap { col, row } => session.tap(col, row - 1),
+            ClientMsg::Tap { col, row } => {
+                let lay = self.layout();
+                if (lay.term_x..lay.term_x + lay.term_cols).contains(&col) {
+                    session.tap(col - lay.term_x, row - 1);
+                }
+            }
             ClientMsg::CopyScreen => return Some(ServerMsg::Clipboard(session.screen_text())),
             ClientMsg::Ack { .. } | ClientMsg::Hello { .. } => {}
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layout_fits_panels_and_drops_them_when_narrow() {
+        assert_eq!(
+            layout(120, 30, false, false),
+            Layout {
+                left: 0,
+                right: 0,
+                term_x: 0,
+                term_cols: 120
+            }
+        );
+        assert_eq!(
+            layout(120, 30, true, true),
+            Layout {
+                left: 30,
+                right: 30,
+                term_x: 31,
+                term_cols: 58
+            }
+        );
+        // Narrower panels before dropping one.
+        let l = layout(80, 30, true, true);
+        assert_eq!((l.left, l.right, l.term_cols), (29, 29, 20));
+        // Too narrow for both: the left (metrics) stays.
+        let l = layout(50, 30, true, true);
+        assert_eq!((l.left, l.right, l.term_x, l.term_cols), (29, 0, 30, 20));
+        // Too narrow for any.
+        assert_eq!(layout(30, 30, true, false).left, 0);
     }
 }

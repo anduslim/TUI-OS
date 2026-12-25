@@ -42,8 +42,28 @@ async fn start_server(tabs: &[(&str, &[&str])]) -> TestServer {
             .collect(),
         coalesce_ms: 10,
         state_dir: dir.clone(),
+        metrics: tuiosd::metrics::MetricsConfig {
+            prometheus_url: "http://127.0.0.1:1".into(),
+            interval_secs: 2,
+            ..Default::default()
+        },
+        health: tuiosd::health::HealthConfig {
+            file: dir.join("health.json"),
+            interval_secs: 10,
+        },
         ..Config::default()
     };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    std::fs::write(
+        dir.join("health.json"),
+        serde_json::json!({"schema": 1, "last_sync": now, "today": "2026-12-26",
+            "days": [{"date": "2026-12-26", "steps": 4321}]})
+        .to_string(),
+    )
+    .unwrap();
     let listener = tokio::net::TcpListener::bind(&cfg.listen).await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = Server::start(&cfg).unwrap();
@@ -381,4 +401,50 @@ async fn without_a_signer_the_app_is_asked_and_lock_needs_a_new_signature() {
         }
     }
     drop(payload);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn side_panels_open_narrow_the_terminal_and_show_agents_metrics_and_health() {
+    let srv = start_server(&[("Shell", &["sh"])]).await;
+    // A Claude Code session waiting for permission, as its hooks report it.
+    tuiosd::agents::record_event(
+        &srv.dir,
+        &serde_json::json!({"session_id": "s1", "cwd": "/home/olares/homee",
+            "hook_event_name": "Notification", "notification_type": "permission_prompt",
+            "message": "Claude needs your permission to use Bash"}),
+    )
+    .unwrap();
+    let dev = new_device();
+    let cert = pair(&srv, &dev);
+    let (c, rx) = connect(&srv, &dev, Some(cert), None);
+    let mut m = Model::new();
+    wait_for(&rx, &mut m, "connect", connected);
+    c.send(ClientMsg::Resize {
+        cols: 120,
+        rows: 20,
+    });
+    enter(&c, "clear; stty size");
+    wait_for(&rx, &mut m, "full width", |m| screen_has(m, "19 120"));
+
+    // Ctrl+Shift+A (as the laptop sends it) opens the agents panel on the right.
+    c.send(ClientMsg::Key {
+        key: Key::Char('A'),
+        mods: mods::CTRL,
+    });
+    wait_for(&rx, &mut m, "agents panel", |m| {
+        screen_has(m, "! homee  needs you")
+    });
+    enter(&c, "clear; stty size");
+    wait_for(&rx, &mut m, "narrower terminal", |m| screen_has(m, "19 89"));
+
+    // Tapping " Metrics " on the tab bar opens the left panel; Prometheus is
+    // unreachable in the test, and the health snapshot is shown below.
+    let bar = m.screen.as_ref().unwrap().row_text(0);
+    let col = bar.find("Metrics").unwrap() as u16;
+    c.send(ClientMsg::Tap { col, row: 0 });
+    wait_for(&rx, &mut m, "metrics panel", |m| {
+        screen_has(m, "Metrics offline") && screen_has(m, "Today 4,321 steps")
+    });
+    enter(&c, "clear; stty size");
+    wait_for(&rx, &mut m, "both panels", |m| screen_has(m, "19 58"));
 }

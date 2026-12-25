@@ -51,6 +51,28 @@ Allow **TCP 7420** in Olares Settings > VPN, the same way as port 9090 for the P
 
 The state lives next to the config: `tls-cert.der`/`tls-key.der` (made on first run; replacing them means pairing every device again), `devices.toml`, and `pairing.toml` while a pairing is open.
 
+## Side panels
+
+Ctrl+Shift+M (or tap **Metrics** at the right end of the tab bar) opens the left panel; Ctrl+Shift+A (or **Agents**) opens the right one. Each device remembers its own choice; the terminal narrows to make room.
+
+* **Metrics** (left): CPU, RAM, GPU, VRAM, both disks, network and load from Prometheus (`[metrics]`, default `http://127.0.0.1:9090`, the socat proxy on the Olares host). Override any PromQL under `[metrics.queries]`.
+* **Apple Health** (left, below the metrics): read from the snapshot file in `[health]` (`~/.local/share/tuiosd/health.json`, written every 15 minutes from Conduit's data by `~/tuiosd-health/export-health.sh`). Shows today's activity, resting HR, HRV, VO2 max, last night's sleep, a 7-day step chart and the last workout, with how long ago Conduit last synced. A missing file hides it.
+* **Agents** (right): Claude Code sessions (working, idle, or **needs you** in red when it waits for a permission answer), their current tool, running subagents and open tasks. Below that, Hermes: active agents and runs, open sessions with their subagents, platforms needing attention, failed cron jobs and the next job.
+
+Claude Code reports through hooks that run `tuiosd hook claude` (it writes one small file per session under `~/.config/tuiosd/agents/claude/`, no network):
+
+```bash
+tuiosd hook claude --print-settings     # merge the "hooks" block into ~/.claude/settings.json
+```
+
+Hermes needs the gateway address and its API key in a file:
+
+```toml
+[hermes]
+url = "http://10.233.51.190:8642"       # kubectl get svc -n hermesagent-anduslim hermesgateway
+key_file = "/home/olares/.config/tuiosd/hermes.key"   # API_SERVER_KEY from /opt/data/.env, chmod 600
+```
+
 ## Install the Boox app
 
 ```bash
@@ -62,6 +84,7 @@ Then run `tuiosd pair` on the Olares and paste the `adb shell "am start ..."` li
 | Input | Does |
 |-------|------|
 | Keyboard cover | Everything goes to the current tab; Ctrl+B etc. reach tmux. BACK is Escape |
+| Ctrl+Shift+M, Ctrl+Shift+A, or tap Metrics / Agents on the top row | Show or hide the side panels |
 | Ctrl+1 … Ctrl+9, or tap a label on the top row | Switch tabs. A `!` on a label means that tab rang its bell (Claude Code waiting) |
 | Ctrl+Shift+C | Copy the screen to the Android clipboard (tmux copy mode copies too) |
 | Ctrl+V, Shift+Insert, long press | Paste the Android clipboard |
